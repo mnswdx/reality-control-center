@@ -1,0 +1,2324 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Reality Control Center — Web Console</title>
+  <style>
+    :root {
+      --bg: #070b14;
+      --bg-panel: #0d1424;
+      --bg-card: #121c30;
+      --bg-card-2: #17233b;
+      --border: #233252;
+      --border-soft: rgba(148, 163, 184, 0.14);
+      --text: #f1f5f9;
+      --text-muted: #94a3b8;
+      --text-dim: #64748b;
+      --accent: #38bdf8;
+      --accent-hover: #0ea5e9;
+      --accent-soft: rgba(56, 189, 248, 0.14);
+      --green: #10b981;
+      --green-soft: rgba(16, 185, 129, 0.16);
+      --amber: #f59e0b;
+      --amber-soft: rgba(245, 158, 11, 0.16);
+      --red: #ef4444;
+      --red-soft: rgba(239, 68, 68, 0.16);
+      --radius: 14px;
+      --radius-sm: 9px;
+      --shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+      --mono: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+    }
+
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      min-height: 100%;
+      background: radial-gradient(circle at top right, #0f1b35 0%, var(--bg) 52%);
+      color: var(--text);
+      font-family: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
+      font-size: 14px;
+      line-height: 1.5;
+    }
+
+    .layout {
+      display: grid;
+      grid-template-columns: 290px minmax(0, 1fr);
+      min-height: 100vh;
+    }
+
+    .sidebar {
+      background: rgba(11, 18, 32, 0.94);
+      border-right: 1px solid var(--border);
+      padding: 20px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+      position: sticky;
+      top: 0;
+      height: 100vh;
+      overflow-y: auto;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 4px 6px 12px;
+      border-bottom: 1px solid var(--border-soft);
+    }
+
+    .brand-icon {
+      width: 40px;
+      height: 40px;
+      border-radius: 11px;
+      background: linear-gradient(135deg, #0284c7, #10b981);
+      display: grid;
+      place-items: center;
+      font-weight: 800;
+      font-size: 18px;
+      color: #fff;
+      box-shadow: 0 6px 18px rgba(14, 165, 233, 0.32);
+      flex-shrink: 0;
+    }
+
+    .brand-title { font-size: 15px; font-weight: 700; letter-spacing: -0.01em; }
+    .brand-sub { font-size: 12px; color: var(--text-muted); }
+
+    .sidebar-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 0 4px;
+    }
+
+    .section-label {
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--text-muted);
+    }
+
+    .server-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      flex: 1;
+      overflow-y: auto;
+      padding-right: 2px;
+    }
+
+    .server-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px;
+      cursor: pointer;
+      transition: all 0.16s ease;
+    }
+    .server-card:hover {
+      border-color: rgba(56, 189, 248, 0.55);
+      background: var(--bg-card-2);
+    }
+    .server-card.active {
+      border-color: var(--accent);
+      background: linear-gradient(180deg, rgba(56, 189, 248, 0.12), rgba(18, 28, 48, 0.95));
+      box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.28);
+    }
+
+    .srv-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 4px;
+    }
+    .srv-name {
+      font-weight: 600;
+      font-size: 14px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .srv-meta {
+      font-size: 12px;
+      color: var(--text-muted);
+      font-family: var(--mono);
+      display: flex;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .srv-sni {
+      margin-top: 6px;
+      font-size: 11.5px;
+      color: var(--text-dim);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .sidebar-footer {
+      border-top: 1px solid var(--border-soft);
+      padding-top: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .main {
+      padding: 22px 26px 40px;
+      max-width: 1440px;
+      width: 100%;
+    }
+
+    .topbar {
+      background: var(--bg-panel);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 16px 20px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      margin-bottom: 18px;
+      box-shadow: var(--shadow);
+    }
+
+    .topbar-left h1 {
+      margin: 0;
+      font-size: 20px;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .topbar-tags {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 6px;
+    }
+
+    .topbar-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+    }
+
+    .tabs {
+      display: flex;
+      gap: 6px;
+      background: var(--bg-panel);
+      border: 1px solid var(--border);
+      padding: 5px;
+      border-radius: 12px;
+      margin-bottom: 18px;
+      width: fit-content;
+      max-width: 100%;
+      overflow-x: auto;
+    }
+
+    .tab-btn {
+      background: transparent;
+      color: var(--text-muted);
+      border: none;
+      padding: 9px 15px;
+      border-radius: 8px;
+      font-weight: 600;
+      font-size: 13.5px;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: all 0.15s ease;
+    }
+    .tab-btn:hover { color: var(--text); background: rgba(255, 255, 255, 0.04); }
+    .tab-btn.active {
+      background: var(--accent);
+      color: #04121d;
+    }
+
+    .tab-panel { display: none; }
+    .tab-panel.active { display: block; animation: fadeIn 0.16s ease; }
+    @keyframes fadeIn { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: translateY(0); } }
+
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 14px;
+      margin-bottom: 18px;
+    }
+    .kpi-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 16px;
+    }
+    .kpi-title { font-size: 12px; color: var(--text-muted); margin-bottom: 6px; }
+    .kpi-val { font-size: 21px; font-weight: 700; letter-spacing: -0.02em; }
+    .kpi-sub { font-size: 12px; color: var(--text-dim); margin-top: 4px; }
+
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 16px;
+      margin-bottom: 16px;
+    }
+    .grid-clients {
+      display: grid;
+      grid-template-columns: minmax(0, 1.55fr) minmax(320px, 0.95fr);
+      gap: 16px;
+      align-items: start;
+    }
+
+    .card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 18px;
+      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.25);
+    }
+    .card-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 14px;
+      flex-wrap: wrap;
+    }
+    .card-title { margin: 0; font-size: 16px; font-weight: 700; }
+    .card-desc { color: var(--text-muted); font-size: 13px; margin: 4px 0 12px; }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 3px 9px;
+      border-radius: 999px;
+      font-size: 11.5px;
+      font-weight: 600;
+      border: 1px solid transparent;
+      white-space: nowrap;
+    }
+    .badge-mono { font-family: var(--mono); }
+    .badge-ok { background: var(--green-soft); color: #34d399; border-color: rgba(16, 185, 129, 0.3); }
+    .badge-warn { background: var(--amber-soft); color: #fbbf24; border-color: rgba(245, 158, 11, 0.3); }
+    .badge-bad { background: var(--red-soft); color: #f87171; border-color: rgba(239, 68, 68, 0.3); }
+    .badge-info { background: var(--accent-soft); color: #7dd3fc; border-color: rgba(56, 189, 248, 0.3); }
+    .badge-neutral { background: rgba(148, 163, 184, 0.12); color: var(--text-muted); border-color: var(--border); }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 7px;
+      padding: 9px 14px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border);
+      background: var(--bg-card-2);
+      color: var(--text);
+      font-weight: 600;
+      font-size: 13px;
+      cursor: pointer;
+      transition: all 0.15s ease;
+      text-decoration: none;
+      white-space: nowrap;
+    }
+    .btn:hover:not(:disabled) { border-color: var(--accent); background: #1d2c4a; }
+    .btn:disabled { opacity: 0.52; cursor: not-allowed; }
+    .btn-sm { padding: 6px 10px; font-size: 12px; border-radius: 7px; }
+    .btn-primary {
+      background: linear-gradient(135deg, #0ea5e9, #0284c7);
+      border-color: rgba(56, 189, 248, 0.6);
+      color: #fff;
+    }
+    .btn-primary:hover:not(:disabled) { filter: brightness(1.08); background: linear-gradient(135deg, #38bdf8, #0ea5e9); }
+    .btn-success {
+      background: linear-gradient(135deg, #10b981, #059669);
+      border-color: rgba(16, 185, 129, 0.6);
+      color: #fff;
+    }
+    .btn-success:hover:not(:disabled) { filter: brightness(1.08); }
+    .btn-danger {
+      background: rgba(239, 68, 68, 0.14);
+      border-color: rgba(239, 68, 68, 0.4);
+      color: #fca5a5;
+    }
+    .btn-danger:hover:not(:disabled) { background: rgba(239, 68, 68, 0.26); color: #fff; }
+    .btn-warning {
+      background: rgba(245, 158, 11, 0.16);
+      border-color: rgba(245, 158, 11, 0.4);
+      color: #fde68a;
+    }
+    .btn-ghost { background: transparent; }
+
+    .input, .select {
+      background: var(--bg-panel);
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: var(--radius-sm);
+      padding: 9px 12px;
+      font-size: 13.5px;
+      outline: none;
+      transition: border-color 0.15s ease;
+    }
+    .input:focus, .select:focus { border-color: var(--accent); }
+
+    .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+    .kv-list { display: flex; flex-direction: column; gap: 10px; }
+    .kv-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      background: var(--bg-panel);
+      border: 1px solid var(--border-soft);
+      border-radius: 10px;
+      padding: 10px 12px;
+    }
+    .kv-key { color: var(--text-muted); font-size: 12.5px; }
+    .kv-val {
+      font-family: var(--mono);
+      font-size: 13px;
+      word-break: break-all;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    /* Прогресс-бары телеметрии */
+    .meter-list { display: flex; flex-direction: column; gap: 12px; }
+    .meter-head {
+      display: flex;
+      justify-content: space-between;
+      font-size: 12.5px;
+      margin-bottom: 5px;
+    }
+    .meter-track {
+      height: 8px;
+      background: var(--bg-panel);
+      border-radius: 999px;
+      overflow: hidden;
+      border: 1px solid var(--border-soft);
+    }
+    .meter-fill {
+      height: 100%;
+      width: 0%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, #38bdf8, #10b981);
+      transition: width 0.3s ease;
+    }
+    .meter-fill.warn { background: linear-gradient(90deg, #f59e0b, #fbbf24); }
+    .meter-fill.bad { background: linear-gradient(90deg, #ef4444, #f87171); }
+
+    /* Таблицы */
+    .table-wrap {
+      overflow-x: auto;
+      border: 1px solid var(--border);
+      border-radius: 11px;
+      background: var(--bg-panel);
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13px;
+    }
+    th, td {
+      text-align: left;
+      padding: 10px 12px;
+      border-bottom: 1px solid var(--border-soft);
+    }
+    th {
+      font-size: 11.5px;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--text-muted);
+      background: rgba(255, 255, 255, 0.02);
+      position: sticky;
+      top: 0;
+    }
+    tr:last-child td { border-bottom: none; }
+    tr.clickable-row { cursor: pointer; }
+    tr.clickable-row:hover td { background: rgba(56, 189, 248, 0.06); }
+    tr.selected-row td { background: rgba(56, 189, 248, 0.13); }
+
+    .toggle-pill {
+      cursor: pointer;
+      border: none;
+      font-family: inherit;
+    }
+    .toggle-pill:hover { filter: brightness(1.15); }
+
+    /* QR */
+    .qr-box {
+      background: #ffffff;
+      border-radius: 14px;
+      padding: 14px;
+      width: fit-content;
+      margin: 8px auto 12px;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+    }
+    .qr-box svg {
+      display: block;
+      width: 210px;
+      height: 210px;
+    }
+    .code-box {
+      background: var(--bg-panel);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 10px;
+      font-family: var(--mono);
+      font-size: 11.5px;
+      color: #cbd5e1;
+      word-break: break-all;
+      max-height: 92px;
+      overflow-y: auto;
+    }
+    .log-viewer {
+      background: #050911;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px;
+      font-family: var(--mono);
+      font-size: 12px;
+      line-height: 1.55;
+      color: #cbd5e1;
+      max-height: 360px;
+      overflow: auto;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+
+    /* Модальные окна */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(3, 7, 18, 0.78);
+      backdrop-filter: blur(5px);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      z-index: 100;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      width: 100%;
+      max-width: 560px;
+      max-height: 92vh;
+      overflow-y: auto;
+      padding: 22px;
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.65);
+    }
+    .modal-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 16px;
+    }
+    .modal-title { margin: 0; font-size: 17px; font-weight: 700; }
+
+    .form-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+    }
+    .form-field { display: flex; flex-direction: column; gap: 5px; }
+    .form-field.full { grid-column: 1 / -1; }
+    .form-field label { font-size: 12px; color: var(--text-muted); font-weight: 600; }
+
+    .empty-state {
+      text-align: center;
+      padding: 48px 20px;
+      background: var(--bg-card);
+      border: 1px dashed var(--border);
+      border-radius: var(--radius);
+    }
+
+    .toast-wrap {
+      position: fixed;
+      right: 20px;
+      bottom: 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      z-index: 200;
+      max-width: 440px;
+    }
+    .toast {
+      background: var(--bg-card-2);
+      border: 1px solid var(--border);
+      border-left-width: 4px;
+      border-radius: 10px;
+      padding: 11px 14px;
+      box-shadow: var(--shadow);
+      font-size: 13px;
+      animation: fadeIn 0.16s ease;
+    }
+    .toast.ok { border-left-color: var(--green); }
+    .toast.bad { border-left-color: var(--red); }
+    .toast.info { border-left-color: var(--accent); }
+
+    .diag-log {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      margin-top: 10px;
+    }
+    .diag-item {
+      padding: 8px 11px;
+      border-radius: 8px;
+      font-size: 12.5px;
+      background: var(--bg-panel);
+      border: 1px solid var(--border-soft);
+    }
+    .diag-item.warn { border-color: rgba(245, 158, 11, 0.35); color: #fde68a; background: rgba(245, 158, 11, 0.08); }
+
+    @media (max-width: 980px) {
+      .layout { grid-template-columns: 1fr; }
+      .sidebar { height: auto; position: static; border-right: none; border-bottom: 1px solid var(--border); }
+      .grid-2, .grid-clients, .form-grid { grid-template-columns: 1fr; }
+      .main { padding: 16px; }
+    }
+  </style>
+</head>
+<body>
+  <div class="layout">
+    <!-- ЛЕВЫЙ САЙДБАР -->
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-icon">R</div>
+        <div>
+          <div class="brand-title">Reality Control Center</div>
+          <div class="brand-sub">Веб-консоль VLESS-REALITY · v1.5</div>
+        </div>
+      </div>
+
+      <div class="sidebar-head">
+        <span class="section-label">Мои серверы (VPS)</span>
+        <button class="btn btn-sm btn-primary" id="btnAddServer">+ Добавить</button>
+      </div>
+
+      <div class="server-list" id="serverList"></div>
+
+      <div class="sidebar-footer">
+        <div class="row">
+          <button class="btn btn-sm" style="flex:1" id="btnEditServer">Изменить</button>
+          <button class="btn btn-sm btn-danger" id="btnDeleteServer">Удалить</button>
+        </div>
+        <button class="btn btn-sm btn-ghost" id="btnOpenBackups">Открыть папку backups</button>
+        <button class="btn btn-sm btn-danger" id="btnShutdownServer">Выключить сервер панели</button>
+      </div>
+    </aside>
+
+    <!-- ОСНОВНАЯ ЧАСТЬ -->
+    <main class="main" id="mainArea">
+      <header class="topbar" id="topbar">
+        <div class="topbar-left">
+          <h1 id="activeTitle">Загрузка серверов...</h1>
+          <div class="topbar-tags" id="activeTags"></div>
+        </div>
+        <div class="topbar-actions" id="topbarActions">
+          <button class="btn" id="btnSshCheck">SSH-ключ</button>
+          <button class="btn btn-primary" id="btnImportVps">Обновить с VPS</button>
+          <button class="btn btn-success" id="btnOpenPanel">Открыть 3x-ui</button>
+          <button class="btn btn-warning" id="btnStopTunnel" style="display:none">Стоп туннель</button>
+        </div>
+      </header>
+
+      <section class="empty-state" id="emptyState" style="display:none">
+        <h2 style="margin-top:0">Серверы пока не добавлены</h2>
+        <p style="color:var(--text-muted); max-width:520px; margin:0 auto 18px">
+          Добавьте IP-адрес вашего VPS (и при желании порт/путь админки 3x-ui). После привязки SSH-ключа панель сама заберёт клиентов, ссылки, SNI, телеметрию и статус блокировки РФ.
+        </p>
+        <button class="btn btn-primary" id="btnEmptyAdd">+ Добавить первый VPS</button>
+      </section>
+
+      <div id="workspace" style="display:none">
+        <nav class="tabs" role="tablist">
+          <button class="tab-btn active" data-tab="overview">Обзор и Здоровье</button>
+          <button class="tab-btn" data-tab="clients">Клиенты и QR-коды</button>
+          <button class="tab-btn" data-tab="scanner">Сканер и смена SNI</button>
+          <button class="tab-btn" data-tab="routing">Маршрутизация РФ (Happ)</button>
+          <button class="tab-btn" data-tab="advanced">Логи и Параметры</button>
+        </nav>
+
+        <!-- ВКЛАДКА 1: ОБЗОР -->
+        <section class="tab-panel active" id="tab-overview">
+          <div class="kpi-grid">
+            <div class="kpi-card">
+              <div class="kpi-title">Здоровье узла (Sentinel)</div>
+              <div class="kpi-val" id="kpiHealth">Не проверено</div>
+              <div class="kpi-sub" id="kpiHealthSub">Нажмите «Проверить здоровье»</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-title">Порты VPS (VLESS / SSH)</div>
+              <div class="kpi-val" id="kpiPorts">—</div>
+              <div class="kpi-sub" id="kpiTlsSub">TLS 1.3 эмуляция не запускалась</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-title">Задержка и Джиттер</div>
+              <div class="kpi-val" id="kpiPing">—</div>
+              <div class="kpi-sub" id="kpiPingSub">Средний RTT до порта 443</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-title">Активный SNI и политика РФ</div>
+              <div class="kpi-val" style="font-size:18px" id="kpiDonor">—</div>
+              <div class="kpi-sub" id="kpiRuSub">Политика Рунета: неизвестно</div>
+            </div>
+          </div>
+
+          <div class="grid-2">
+            <!-- Ресурсы и службы VPS -->
+            <div class="card">
+              <div class="card-header">
+                <h3 class="card-title">Ресурсы и службы VPS</h3>
+                <button class="btn btn-sm btn-warning" id="btnRestartXui">Перезапустить x-ui</button>
+              </div>
+              <div class="meter-list">
+                <div>
+                  <div class="meter-head"><span>Процессор (CPU)</span><span id="telCpuVal">—</span></div>
+                  <div class="meter-track"><div class="meter-fill" id="telCpuBar"></div></div>
+                </div>
+                <div>
+                  <div class="meter-head"><span>Память (RAM)</span><span id="telRamVal">—</span></div>
+                  <div class="meter-track"><div class="meter-fill" id="telRamBar"></div></div>
+                </div>
+                <div>
+                  <div class="meter-head"><span>Диск (/)</span><span id="telDiskVal">—</span></div>
+                  <div class="meter-track"><div class="meter-fill" id="telDiskBar"></div></div>
+                </div>
+              </div>
+              <div class="row" style="margin-top:14px" id="telBadges">
+                <span class="badge badge-neutral">Аптайм: —</span>
+                <span class="badge badge-neutral">Онлайн-сессий: —</span>
+              </div>
+            </div>
+
+            <!-- Sentinel Watchdog -->
+            <div class="card">
+              <div class="card-header">
+                <h3 class="card-title">Sentinel Watchdog</h3>
+                <button class="btn btn-sm btn-primary" id="btnRunHealth">Проверить здоровье</button>
+              </div>
+              <p class="card-desc">
+                Проверяет порт 443, SSH, TLS 1.3 handshake к Xray, локальный туннель 3x-ui и серию замеров пинга/джиттера.
+              </p>
+              <div class="diag-log" id="healthLog">
+                <div class="diag-item" style="color:var(--text-muted)">Диагностика ещё не запускалась в этой сессии.</div>
+              </div>
+            </div>
+          </div>
+
+          <div class="grid-2">
+            <!-- Реквизиты 3x-ui -->
+            <div class="card">
+              <div class="card-header">
+                <h3 class="card-title">Реквизиты панели 3x-ui</h3>
+                <span class="badge badge-neutral" id="tunnelBadge">Туннель не запущен</span>
+              </div>
+              <div class="kv-list">
+                <div class="kv-item">
+                  <span class="kv-key">Локальный URL (через SSH)</span>
+                  <span class="kv-val">
+                    <span id="credUrl">—</span>
+                    <button class="btn btn-sm" id="btnCopyUrl">Копировать</button>
+                  </span>
+                </div>
+                <div class="kv-item">
+                  <span class="kv-key">Логин админки</span>
+                  <span class="kv-val">
+                    <span id="credUser">—</span>
+                    <button class="btn btn-sm" id="btnCopyUser">Копировать</button>
+                  </span>
+                </div>
+                <div class="kv-item">
+                  <span class="kv-key">Пароль админки</span>
+                  <span class="kv-val">
+                    <span id="credPass">••••••••</span>
+                    <button class="btn btn-sm" id="btnTogglePass">Показать</button>
+                    <button class="btn btn-sm" id="btnCopyPass">Копировать</button>
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <!-- Политика РФ и бэкап -->
+            <div class="card">
+              <div class="card-header">
+                <h3 class="card-title">Политика РФ (block russia) и бэкап</h3>
+                <span class="badge badge-neutral" id="ruPolicyBadge">Статус неизвестен</span>
+              </div>
+              <p class="card-desc">
+                Если блокировка включена, трафик на российские IP и <code>.ru / .su / .рф</code> сбрасывается прямо на VPS. Перед смелыми правками можно в 1 клик сохранить бэкап базы <code>x-ui.db</code>.
+              </p>
+              <div class="row" style="margin-bottom:12px">
+                <button class="btn btn-success" id="btnBlockRu">Блокировать РФ на VPS</button>
+                <button class="btn btn-warning" id="btnAllowRu">Разрешить РФ на VPS</button>
+              </div>
+              <div class="row">
+                <button class="btn btn-primary" id="btnCreateBackup">Создать бэкап x-ui.db</button>
+                <a class="btn btn-success" id="btnDownloadBackup" style="display:none" download>Скачать x-ui.db</a>
+              </div>
+              <div id="backupResult" style="margin-top:8px; font-size:12px; color:var(--text-muted)"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ВКЛАДКА 2: КЛИЕНТЫ И QR -->
+        <section class="tab-panel" id="tab-clients">
+          <div class="card" style="margin-bottom:16px">
+            <div class="row" style="justify-content:space-between">
+              <div class="row">
+                <input class="input" id="newClientEmail" placeholder="Имя нового клиента (напр. iphone_egor)" style="min-width:250px">
+                <button class="btn btn-success" id="btnAddClient">+ Добавить клиента</button>
+              </div>
+              <div class="row">
+                <input class="input" id="clientFilter" placeholder="Поиск по имени...">
+                <button class="btn" id="btnRefreshClients">Обновить с VPS</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="grid-clients">
+            <div class="card">
+              <div class="card-header">
+                <h3 class="card-title">Клиенты VLESS-REALITY <span class="badge badge-info" id="clientsCountBadge">0</span></h3>
+                <span style="font-size:12px; color:var(--text-muted)">Нажмите на бейдж «Активен/Откл» для быстрого вкл/выкл</span>
+              </div>
+              <div class="table-wrap" style="max-height:540px">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Клиент</th>
+                      <th>Статус</th>
+                      <th>Трафик (↓ / ↑)</th>
+                      <th>Лимит и Срок</th>
+                      <th>Действия</th>
+                    </tr>
+                  </thead>
+                  <tbody id="clientsTableBody">
+                    <tr><td colspan="5" style="color:var(--text-muted); text-align:center; padding:28px">Нажмите «Обновить с VPS», чтобы загрузить клиентов.</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <!-- Карточка QR -->
+            <div class="card" style="position:sticky; top:20px">
+              <div class="card-header">
+                <h3 class="card-title" id="selectedClientTitle">QR-код клиента</h3>
+              </div>
+              <div id="clientQrEmpty" style="color:var(--text-muted); text-align:center; padding:34px 10px">
+                Выберите любого клиента в таблице слева, чтобы открыть его QR-код, картинку PNG для Telegram и инструкцию для друга.
+              </div>
+              <div id="clientQrPanel" style="display:none">
+                <div class="qr-box" id="clientQrSvgBox"></div>
+                <div class="code-box" id="clientVlessText"></div>
+                <div class="row" style="margin-top:12px">
+                  <button class="btn btn-primary" style="flex:1" id="btnCopyClientVless">Копировать vless://</button>
+                  <button class="btn btn-success" style="flex:1" id="btnCopyQrPng">QR в Telegram (PNG)</button>
+                </div>
+                <div class="row" style="margin-top:8px">
+                  <button class="btn btn-sm" style="flex:1" id="btnCopyFriendGuide">Инструкция для друга</button>
+                  <button class="btn btn-sm" id="btnSaveClientQrPng">Скачать .png</button>
+                  <button class="btn btn-sm" id="btnSaveClientQr">Скачать .svg</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ВКЛАДКА 3: СКАНЕР И СМЕНА SNI -->
+        <section class="tab-panel" id="tab-scanner">
+          <div class="grid-2">
+            <div class="card">
+              <div class="card-header">
+                <h3 class="card-title">Сканер SNI-доноров</h3>
+              </div>
+              <div class="row">
+                <select class="select" id="scanRegion">
+                  <option value="nl">Нидерланды (NL)</option>
+                  <option value="fi">Финляндия (FI)</option>
+                  <option value="lt">Литва (LT)</option>
+                  <option value="eu">Европа (EU)</option>
+                  <option value="all">Весь пул (ALL)</option>
+                </select>
+                <input class="input" id="scanCustomDomains" placeholder="Или свой домен: csc.fi, uva.nl" style="flex:1; min-width:190px">
+                <button class="btn btn-primary" id="btnRunScan">Запустить скан</button>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <h3 class="card-title">Смена SNI на сервере (1-Click)</h3>
+              </div>
+              <div class="row">
+                <input class="input" id="targetDonorInput" placeholder="Новый SNI-домен (напр. www.uva.nl)" style="flex:1; min-width:180px">
+                <button class="btn btn-success" id="btnSwitchDonor">Применить на VPS</button>
+              </div>
+              <label style="display:flex; align-items:center; gap:7px; margin-top:10px; font-size:12.5px; color:var(--text-muted); cursor:pointer">
+                <input type="checkbox" id="chkForceSwitch"> Принудительно (пропустить pre-flight проверку TLS 1.3 / ALPN / CDN)
+              </label>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h3 class="card-title">Результаты проверки доменов <span class="badge badge-info" id="scanCountBadge">0</span></h3>
+            </div>
+            <div class="table-wrap" style="max-height:500px">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Домен</th>
+                    <th>TLS</th>
+                    <th>ALPN</th>
+                    <th>HTTP</th>
+                    <th>CDN</th>
+                    <th>RTT</th>
+                    <th>Балл</th>
+                    <th>Оценка</th>
+                    <th>Выбор</th>
+                  </tr>
+                </thead>
+                <tbody id="scanTableBody">
+                  <tr><td colspan="9" style="color:var(--text-muted); text-align:center; padding:28px">Выберите регион или введите домен и нажмите «Запустить скан».</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- ВКЛАДКА 4: МАРШРУТИЗАЦИЯ РФ -->
+        <section class="tab-panel" id="tab-routing">
+          <div class="grid-2">
+            <div class="card">
+              <div class="card-header">
+                <h3 class="card-title">Обход РФ в 2 клика</h3>
+              </div>
+              <p class="card-desc">
+                Чтобы российские сайты (Госуслуги, банки, Ozon, ВК, Яндекс) работали напрямую без задержки и не конфликтовали с сервером, достаточно включить обход РФ на клиентском устройстве:
+              </p>
+              <div class="kv-list" style="margin-bottom:14px">
+                <div class="kv-item">
+                  <span class="kv-key"><b>Любой клиент</b> (Happ, v2rayNG, v2rayN, NekoBox, V2Box, Hiddify)</span>
+                  <span class="badge badge-ok">Настройки → Обход РФ / Bypass Russia</span>
+                </div>
+                <div class="kv-item">
+                  <span class="kv-key"><b>Автономный пресет Happ</b> (без GitHub .dat и FakeDNS)</span>
+                  <span class="badge badge-info">DNS 77.88.8.8 (DoU) · .ru / .su / .рф / geoip:ru</span>
+                </div>
+              </div>
+              <div class="code-box" id="happLinkBox"></div>
+              <div class="row" style="margin-top:14px">
+                <button class="btn btn-primary" id="btnCopyHapp">Копировать happ:// ссылку</button>
+                <button class="btn btn-success" id="btnLaunchHapp">Открыть в Happ на этом ПК</button>
+                <button class="btn" id="btnSaveHappQr">Скачать QR (.svg)</button>
+              </div>
+            </div>
+
+            <div class="card" style="text-align:center">
+              <div class="card-header" style="justify-content:center">
+                <h3 class="card-title">QR маршрутизации для камеры Happ</h3>
+              </div>
+              <p class="card-desc">Откройте Happ на смартфоне → Маршрутизация → Сканировать QR</p>
+              <div class="qr-box" id="happQrBox"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ВКЛАДКА 5: ЛОГИ И ПАРАМЕТРЫ -->
+        <section class="tab-panel" id="tab-advanced">
+          <div class="grid-2">
+            <!-- Параметры REALITY -->
+            <div class="card">
+              <div class="card-header">
+                <h3 class="card-title">Параметры VLESS-REALITY</h3>
+              </div>
+              <div class="kv-list" style="margin-bottom:14px">
+                <div class="kv-item">
+                  <span class="kv-key">Текущий shortId</span>
+                  <span class="kv-val badge-mono" id="advShortId">—</span>
+                </div>
+                <div class="kv-item">
+                  <span class="kv-key">Public Key (pbk)</span>
+                  <span class="kv-val badge-mono" id="advPublicKey">—</span>
+                </div>
+              </div>
+              <div class="row" style="margin-bottom:10px">
+                <label for="advFingerprint" style="font-size:13px; color:var(--text-muted)">uTLS Fingerprint:</label>
+                <select class="select" id="advFingerprint"></select>
+                <button class="btn btn-primary" id="btnSaveFingerprint">Сохранить</button>
+              </div>
+              <div class="row">
+                <button class="btn btn-warning" id="btnRegenSid">Перегенерировать shortId</button>
+              </div>
+              <p style="font-size:12px; color:var(--text-dim); margin:10px 0 0">
+                После смены fingerprint или shortId обновлённые параметры сразу применяются к новым <code>vless://</code> ссылкам.
+              </p>
+            </div>
+
+            <!-- История бэкапов и Откат -->
+            <div class="card">
+              <div class="card-header">
+                <h3 class="card-title">Локальные бэкапы и Откат</h3>
+                <button class="btn btn-sm" id="btnRefreshBackups">Обновить</button>
+              </div>
+              <div class="table-wrap" style="max-height:240px">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Дата создания</th>
+                      <th>Размер</th>
+                      <th>Действия</th>
+                    </tr>
+                  </thead>
+                  <tbody id="backupsTableBody">
+                    <tr><td colspan="3" style="color:var(--text-muted); text-align:center; padding:18px">Локальных бэкапов для этого VPS пока нет.</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          <!-- Живые логи -->
+          <div class="card">
+            <div class="card-header">
+              <h3 class="card-title">Системные логи x-ui / Xray</h3>
+              <div class="row">
+                <input class="input" id="logFilterInput" placeholder="Фильтр строк (error, tls...)">
+                <select class="select" id="logLinesCount">
+                  <option value="50">50 строк</option>
+                  <option value="100" selected>100 строк</option>
+                  <option value="200">200 строк</option>
+                </select>
+                <button class="btn btn-primary" id="btnLoadLogs">Загрузить логи</button>
+              </div>
+            </div>
+            <pre class="log-viewer" id="logsOutput">Нажмите «Загрузить логи», чтобы прочитать свежий журнал службы x-ui и Xray с VPS.</pre>
+          </div>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <!-- МОДАЛЬНОЕ ОКНО: ДОБАВИТЬ / РЕДАКТИРОВАТЬ СЕРВЕР -->
+  <div class="modal-backdrop" id="serverModal">
+    <div class="modal">
+      <div class="modal-head">
+        <h3 class="modal-title" id="serverModalTitle">Добавить VPS</h3>
+        <button class="btn btn-sm" id="btnCloseServerModal">✕</button>
+      </div>
+      <form id="serverForm" class="form-grid">
+        <input type="hidden" id="fId">
+        <div class="form-field full">
+          <label>Название сервера</label>
+          <input class="input" id="fName" placeholder="Например: Amsterdam Основной" required>
+        </div>
+        <div class="form-field">
+          <label>IP-адрес или домен VPS *</label>
+          <input class="input" id="fIp" placeholder="203.0.113.10" required>
+        </div>
+        <div class="form-field">
+          <label>Порт VLESS-REALITY</label>
+          <input class="input" id="fVpsPort" type="number" value="443" required>
+        </div>
+        <div class="form-field">
+          <label>SSH порт</label>
+          <input class="input" id="fSshPort" type="number" value="22" required>
+        </div>
+        <div class="form-field">
+          <label>SSH пользователь</label>
+          <input class="input" id="fSshUser" value="root" required>
+        </div>
+        <div class="form-field full">
+          <label>Путь к SSH-ключу (опционально — подберётся автоматически)</label>
+          <input class="input" id="fSshKey" placeholder="C:\Users\...\.ssh\id_ed25519">
+        </div>
+        <div class="form-field">
+          <label>Локальный порт панели 3x-ui</label>
+          <input class="input" id="fPanelPort" type="number" value="5541" required>
+        </div>
+        <div class="form-field">
+          <label>Секретный URL путь 3x-ui</label>
+          <input class="input" id="fPanelPath" value="/secret-path/" required>
+        </div>
+        <div class="form-field">
+          <label>Логин панели 3x-ui (опц.)</label>
+          <input class="input" id="fPanelUser" placeholder="Подтянется при импорте">
+        </div>
+        <div class="form-field">
+          <label>Пароль панели 3x-ui (опц.)</label>
+          <input class="input" id="fPanelPass" placeholder="Подтянется при импорте">
+        </div>
+        <div class="form-field full">
+          <label>Активный SNI-домен</label>
+          <input class="input" id="fDonor" value="speedtest.serverius.net">
+        </div>
+        <div class="form-field full row" style="justify-content:flex-end; margin-top:6px">
+          <button type="button" class="btn" id="btnCancelServerModal">Отмена</button>
+          <button type="submit" class="btn btn-primary">Сохранить сервер</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- МОДАЛЬНОЕ ОКНО: ПРИВЯЗКА SSH-КЛЮЧА С АВТОПОЛЛИНГОМ -->
+  <div class="modal-backdrop" id="sshKeyModal">
+    <div class="modal">
+      <div class="modal-head">
+        <h3 class="modal-title">Требуется SSH-ключ для управления VPS</h3>
+        <button class="btn btn-sm" id="btnCloseSshModal">✕</button>
+      </div>
+      <p style="color:var(--text-muted); margin-top:0" id="sshModalText">
+        Для автоматического импорта, управления клиентами, смены SNI и скачивания бэкапов без ввода пароля нужно 1 раз привязать локальный ключ к вашему серверу.
+      </p>
+      <div class="code-box" id="sshInstallCmdBox" style="display:none; margin-bottom:12px"></div>
+      <div id="sshPollStatus" style="display:none; margin-bottom:12px; padding:10px 12px; border-radius:9px; background:var(--accent-soft); color:#7dd3fc; font-size:12.5px"></div>
+      <div class="row" style="justify-content:flex-end">
+        <button class="btn" id="btnRecheckSshModal">Проверить подключение снова</button>
+        <button class="btn btn-primary" id="btnLaunchSshInstallModal">Привязать SSH-ключ (ввести пароль 1 раз)</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- МОДАЛЬНОЕ ОКНО: РЕЗУЛЬТАТ НОВОГО КЛИЕНТА / СМЕНЫ SNI -->
+  <div class="modal-backdrop" id="qrResultModal">
+    <div class="modal" style="text-align:center">
+      <div class="modal-head">
+        <h3 class="modal-title" id="qrModalTitle">Готово</h3>
+        <button class="btn btn-sm" id="btnCloseQrModal">✕</button>
+      </div>
+      <p id="qrModalSubtitle" style="color:var(--text-muted); margin-top:0"></p>
+      <div class="qr-box" id="qrModalBox"></div>
+      <div class="code-box" id="qrModalVless" style="text-align:left"></div>
+      <div class="row" style="justify-content:center; margin-top:14px">
+        <button class="btn btn-primary" id="btnModalCopyVless">Копировать ссылку</button>
+        <button class="btn btn-success" id="btnModalCopyPng">QR в Telegram (PNG)</button>
+        <button class="btn" id="btnModalSaveQr">Скачать .svg</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- МОДАЛЬНОЕ ОКНО: ЛИМИТЫ КЛИЕНТА -->
+  <div class="modal-backdrop" id="limitsModal">
+    <div class="modal">
+      <div class="modal-head">
+        <h3 class="modal-title" id="limitsModalTitle">Лимиты клиента</h3>
+        <button class="btn btn-sm" id="btnCloseLimitsModal">✕</button>
+      </div>
+      <form id="limitsForm" class="form-grid">
+        <input type="hidden" id="limEmail">
+        <div class="form-field full">
+          <label>Лимит трафика (GB, укажите 0 для безлимита)</label>
+          <input class="input" id="limGb" type="number" step="0.5" min="0" value="0">
+        </div>
+        <div class="form-field">
+          <label>Срок действия (дней от сегодня, 0 = бессрочно)</label>
+          <input class="input" id="limDays" type="number" min="0" value="0">
+        </div>
+        <div class="form-field">
+          <label>Максимум устройств / IP (0 = безлимит)</label>
+          <input class="input" id="limIp" type="number" min="0" value="0">
+        </div>
+        <div class="form-field full row" style="justify-content:flex-end; margin-top:8px">
+          <button type="button" class="btn" id="btnCancelLimitsModal">Отмена</button>
+          <button type="submit" class="btn btn-primary">Сохранить лимиты на VPS</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div class="toast-wrap" id="toastWrap"></div>
+
+  <script>
+    const RADAR_TOKEN = "__RADAR_TOKEN__";
+
+    const appState = {
+      servers: [],
+      activeId: "",
+      tunnelActive: false,
+      panelUrl: "",
+      happLink: "",
+      happQrSvg: "",
+      backups: [],
+      fingerprints: ["chrome", "firefox", "safari", "ios", "android", "edge", "random"],
+      cachedStates: {},
+      selectedClientEmail: "",
+      showPass: false,
+      lastScanResults: [],
+      sshOkMap: {},
+      rawLogsText: "",
+      autoImportedIds: new Set(),
+      sshPollTimer: null,
+    };
+
+    const $ = (id) => document.getElementById(id);
+
+    function escapeHtml(value) {
+      return String(value ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+    }
+
+    function showToast(msg, kind = "info") {
+      const wrap = $("toastWrap");
+      const el = document.createElement("div");
+      el.className = `toast ${kind}`;
+      el.textContent = msg;
+      wrap.appendChild(el);
+      setTimeout(() => el.remove(), 5000);
+    }
+
+    async function api(url, method = "GET", body = null) {
+      const opts = {
+        method,
+        headers: { "X-Radar-Token": RADAR_TOKEN },
+      };
+      if (body !== null) {
+        opts.headers["Content-Type"] = "application/json";
+        opts.body = JSON.stringify(body);
+      }
+      const res = await fetch(url, opts);
+      let data = {};
+      try {
+        data = await res.json();
+      } catch (e) {
+        throw new Error(`Ошибка ответа сервера (${res.status})`);
+      }
+      return data;
+    }
+
+    async function withButtonBusy(btn, busyText, fn) {
+      if (!btn) return await fn();
+      const prevHtml = btn.innerHTML;
+      btn.disabled = true;
+      btn.textContent = busyText;
+      try {
+        return await fn();
+      } finally {
+        btn.disabled = false;
+        btn.innerHTML = prevHtml;
+      }
+    }
+
+    async function copyText(text, label = "Скопировано") {
+      if (!text) {
+        showToast("Нечего копировать", "bad");
+        return;
+      }
+      try {
+        await navigator.clipboard.writeText(text);
+        showToast(`${label} в буфер обмена`, "ok");
+      } catch (e) {
+        const ta = document.createElement("textarea");
+        ta.value = text;
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand("copy");
+        ta.remove();
+        showToast(`${label} в буфер обмена`, "ok");
+      }
+    }
+
+    async function copyQrPngToClipboard(text, fallbackFilename = "qr.png") {
+      if (!text) return;
+      try {
+        const res = await fetch("/api/qr/png", {
+          method: "POST",
+          headers: { "X-Radar-Token": RADAR_TOKEN, "Content-Type": "application/json" },
+          body: JSON.stringify({ data: text }),
+        });
+        if (!res.ok) throw new Error("Не удалось сформировать PNG");
+        const blob = await res.blob();
+        if (navigator.clipboard && window.ClipboardItem) {
+          await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
+          showToast("Картинка QR скопирована — жмите Ctrl+V в Telegram!", "ok");
+        } else {
+          downloadBlob(blob, fallbackFilename);
+          showToast("Браузер не разрешил копировать фото — QR скачан файлом PNG", "info");
+        }
+      } catch (e) {
+        showToast(`Ошибка копирования QR: ${e.message}`, "bad");
+      }
+    }
+
+    function downloadBlob(blob, filename) {
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    }
+
+    function downloadSvg(svgMarkup, filename) {
+      if (!svgMarkup) return;
+      downloadBlob(new Blob([svgMarkup], { type: "image/svg+xml;charset=utf-8" }), filename);
+    }
+
+    function formatBytes(bytes) {
+      const n = Number(bytes || 0);
+      if (n < 1024) return `${n} B`;
+      if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+      if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+      return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+    }
+
+    function formatClientQuota(c) {
+      const limBytes = Number(c.totalGB || 0);
+      const expMs = Number(c.expiryTime || 0);
+      const ipLim = Number(c.limitIp || 0);
+      const parts = [];
+      if (limBytes > 0) parts.push(`${(limBytes / (1024 ** 3)).toFixed(1)} GB`);
+      if (expMs > 0) {
+        const daysLeft = Math.ceil((expMs - Date.now()) / 86400000);
+        parts.push(daysLeft > 0 ? `${daysLeft} дн.` : "Истёк");
+      }
+      if (ipLim > 0) parts.push(`IP≤${ipLim}`);
+      return parts.length ? parts.join(" · ") : "Безлимит";
+    }
+
+    function getActiveServer() {
+      return appState.servers.find((s) => s.id === appState.activeId) || appState.servers[0] || null;
+    }
+
+    function getActiveCachedData() {
+      const srv = getActiveServer();
+      return srv ? (appState.cachedStates[srv.id] || null) : null;
+    }
+
+    function openModal(id) { $(id).classList.add("open"); }
+    function closeModal(id) {
+      $(id).classList.remove("open");
+      if (id === "sshKeyModal") stopSshPoll();
+    }
+
+    function stopSshPoll() {
+      if (appState.sshPollTimer) {
+        clearInterval(appState.sshPollTimer);
+        appState.sshPollTimer = null;
+      }
+      $("sshPollStatus").style.display = "none";
+    }
+
+    function handleNeedsKey(res) {
+      if (!res || !res.needs_key) return false;
+      $("sshInstallCmdBox").style.display = "none";
+      $("sshModalText").textContent = res.error || "Сервер требует пароль. Нажмите кнопку ниже, чтобы прописать SSH-ключ один раз.";
+      openModal("sshKeyModal");
+      return true;
+    }
+
+    function setMeter(barId, labelId, pct, text) {
+      const p = Math.max(0, Math.min(100, Number(pct || 0)));
+      const bar = $(barId);
+      bar.style.width = `${p}%`;
+      bar.className = "meter-fill" + (p >= 85 ? " bad" : p >= 65 ? " warn" : "");
+      $(labelId).textContent = text;
+    }
+
+    function renderTelemetry(cached) {
+      const tel = cached && cached.telemetry;
+      if (!tel || typeof tel !== "object" || Object.keys(tel).length === 0) {
+        setMeter("telCpuBar", "telCpuVal", 0, "—");
+        setMeter("telRamBar", "telRamVal", 0, "—");
+        setMeter("telDiskBar", "telDiskVal", 0, "—");
+        $("telBadges").innerHTML = `<span class="badge badge-neutral">Аптайм: —</span><span class="badge badge-neutral">Обновите с VPS</span>`;
+        return;
+      }
+
+      const coresTxt = tel.cpu_cores ? ` (${tel.cpu_cores} ядр.)` : "";
+      setMeter("telCpuBar", "telCpuVal", tel.cpu_pct, `${tel.cpu_pct || 0}%${coresTxt}`);
+      setMeter("telRamBar", "telRamVal", tel.ram_pct, `${tel.ram_used_mb || 0} / ${tel.ram_total_mb || 0} MB (${tel.ram_pct || 0}%)`);
+      setMeter("telDiskBar", "telDiskVal", tel.disk_pct, `${tel.disk_used_gb || 0} / ${tel.disk_total_gb || 0} GB (${tel.disk_pct || 0}%)`);
+
+      const xuiBadge = tel.xui_active
+        ? `<span class="badge badge-ok">x-ui: active</span>`
+        : `<span class="badge badge-bad">x-ui: stopped</span>`;
+      const xrBadge = tel.xray_active
+        ? `<span class="badge badge-ok">Xray: работает</span>`
+        : `<span class="badge badge-bad">Xray: выключен</span>`;
+      const verBadge = tel.xray_version
+        ? `<span class="badge badge-neutral badge-mono">${escapeHtml(tel.xray_version.split("(")[0].trim())}</span>`
+        : "";
+
+      $("telBadges").innerHTML = `
+        ${xuiBadge}
+        ${xrBadge}
+        <span class="badge badge-info">Онлайн-сессий: ${escapeHtml(tel.active_conns ?? 0)}</span>
+        <span class="badge badge-neutral">Аптайм: ${escapeHtml(tel.uptime_str || "—")}</span>
+        ${verBadge}
+      `;
+    }
+
+    function renderAdvancedTab(cached) {
+      const inb = cached && cached.inbound;
+      $("advShortId").textContent = inb && inb.sid ? inb.sid : "—";
+      $("advPublicKey").textContent = inb && inb.pbk ? inb.pbk : "—";
+
+      const fpSel = $("advFingerprint");
+      const currentFp = (inb && inb.fp) || "chrome";
+      fpSel.innerHTML = appState.fingerprints.map((fp) =>
+        `<option value="${escapeHtml(fp)}" ${fp === currentFp ? "selected" : ""}>${escapeHtml(fp)}</option>`
+      ).join("");
+
+      const bkpBody = $("backupsTableBody");
+      const list = appState.backups || [];
+      if (!list.length) {
+        bkpBody.innerHTML = `<tr><td colspan="3" style="color:var(--text-muted); text-align:center; padding:18px">Локальных бэкапов для этого VPS пока нет.</td></tr>`;
+      } else {
+        bkpBody.innerHTML = list.map((b) => `
+          <tr>
+            <td class="badge-mono">${escapeHtml(b.created_at)}</td>
+            <td class="badge-mono">${escapeHtml(b.size_kb)} KB</td>
+            <td>
+              <div class="row" style="gap:6px">
+                <a class="btn btn-sm" href="${escapeHtml(b.download_url)}" download>Скачать</a>
+                <button class="btn btn-sm btn-warning btn-restore-bkp" data-folder="${escapeHtml(b.folder)}">Восстановить</button>
+              </div>
+            </td>
+          </tr>
+        `).join("");
+
+        bkpBody.querySelectorAll(".btn-restore-bkp").forEach((btn) => {
+          btn.addEventListener("click", () => restoreBackup(btn.dataset.folder, btn));
+        });
+      }
+    }
+
+    function renderServers() {
+      const list = $("serverList");
+      if (!appState.servers.length) {
+        list.innerHTML = `<div style="color:var(--text-dim); font-size:12.5px; padding:12px 6px">Список серверов пуст.</div>`;
+        return;
+      }
+
+      list.innerHTML = appState.servers.map((srv) => {
+        const isActive = srv.id === appState.activeId;
+        const ruBadge = srv.ru_policy === "block"
+          ? `<span class="badge badge-ok">RU: BLOCK</span>`
+          : srv.ru_policy === "allow"
+            ? `<span class="badge badge-warn">RU: ALLOW</span>`
+            : `<span class="badge badge-neutral">RU: ?</span>`;
+        return `
+          <div class="server-card ${isActive ? "active" : ""}" data-srv-id="${escapeHtml(srv.id)}">
+            <div class="srv-top">
+              <div class="srv-name">${escapeHtml(srv.name || srv.vps_ip)}</div>
+              ${ruBadge}
+            </div>
+            <div class="srv-meta">
+              <span>${escapeHtml(srv.vps_ip)}:${escapeHtml(srv.vps_port)}</span>
+              <span>SSH:${escapeHtml(srv.ssh_port)}</span>
+            </div>
+            <div class="srv-sni">SNI: ${escapeHtml(srv.active_donor || "—")}</div>
+          </div>
+        `;
+      }).join("");
+
+      list.querySelectorAll(".server-card").forEach((card) => {
+        card.addEventListener("click", () => selectServer(card.dataset.srvId));
+      });
+    }
+
+    function renderWorkspace() {
+      const srv = getActiveServer();
+      const hasServers = Boolean(srv);
+      $("emptyState").style.display = hasServers ? "none" : "block";
+      $("workspace").style.display = hasServers ? "block" : "none";
+      $("btnEditServer").disabled = !hasServers;
+      $("btnDeleteServer").disabled = !hasServers;
+
+      if (!srv) {
+        $("activeTitle").textContent = "Нет активного сервера";
+        $("activeTags").innerHTML = "";
+        $("topbarActions").style.visibility = "hidden";
+        return;
+      }
+
+      $("topbarActions").style.visibility = "visible";
+      $("activeTitle").innerHTML = `${escapeHtml(srv.name || srv.vps_ip)} <span class="badge badge-info badge-mono">${escapeHtml(srv.vps_ip)}:${escapeHtml(srv.vps_port)}</span>`;
+
+      const sshStatus = appState.sshOkMap[srv.id];
+      const sshTag = sshStatus === true
+        ? `<span class="badge badge-ok">SSH-ключ активен</span>`
+        : srv.ssh_key
+          ? `<span class="badge badge-info">Ключ указан</span>`
+          : `<span class="badge badge-warn">Ключ не привязан</span>`;
+
+      const ruTag = srv.ru_policy === "block"
+        ? `<span class="badge badge-ok">РФ на сервере: BLOCK</span>`
+        : srv.ru_policy === "allow"
+          ? `<span class="badge badge-warn">РФ на сервере: ALLOW</span>`
+          : `<span class="badge badge-neutral">РФ на сервере: не проверено</span>`;
+
+      $("activeTags").innerHTML = `
+        <span class="badge badge-neutral badge-mono">SNI: ${escapeHtml(srv.active_donor)}</span>
+        <span class="badge badge-neutral badge-mono">3x-ui: 127.0.0.1:${escapeHtml(srv.panel_local_port)}${escapeHtml(srv.panel_path)}</span>
+        ${sshTag}
+        ${ruTag}
+      `;
+
+      $("btnStopTunnel").style.display = appState.tunnelActive ? "inline-flex" : "none";
+      $("tunnelBadge").className = `badge ${appState.tunnelActive ? "badge-ok" : "badge-neutral"}`;
+      $("tunnelBadge").textContent = appState.tunnelActive ? "Туннель активен" : "Туннель остановлен";
+
+      $("credUrl").textContent = appState.panelUrl || `http://127.0.0.1:${srv.panel_local_port}${srv.panel_path}`;
+      $("credUser").textContent = srv.panel_username || "— (нажмите Обновить с VPS)";
+      if (!srv.panel_password) {
+        $("credPass").textContent = "—";
+        $("btnTogglePass").style.display = "none";
+      } else {
+        $("btnTogglePass").style.display = "inline-flex";
+        $("credPass").textContent = appState.showPass ? srv.panel_password : "••••••••••••";
+        $("btnTogglePass").textContent = appState.showPass ? "Скрыть" : "Показать";
+      }
+
+      $("kpiDonor").textContent = srv.active_donor || "—";
+      if (srv.ru_policy === "block") {
+        $("kpiRuSub").textContent = "Политика РФ: блокируется на VPS";
+        $("ruPolicyBadge").className = "badge badge-ok";
+        $("ruPolicyBadge").textContent = "block russia ВКЛЮЧЁН";
+      } else if (srv.ru_policy === "allow") {
+        $("kpiRuSub").textContent = "Политика РФ: разрешена на VPS";
+        $("ruPolicyBadge").className = "badge badge-warn";
+        $("ruPolicyBadge").textContent = "block russia ОТКЛЮЧЁН";
+      } else {
+        $("kpiRuSub").textContent = "Нажмите «Обновить с VPS» для проверки";
+        $("ruPolicyBadge").className = "badge badge-neutral";
+        $("ruPolicyBadge").textContent = "Статус неизвестен";
+      }
+
+      if (!$("targetDonorInput").value) {
+        $("targetDonorInput").value = srv.active_donor || "";
+      }
+
+      const cached = getActiveCachedData();
+      renderTelemetry(cached);
+      renderClientsTable();
+      renderAdvancedTab(cached);
+    }
+
+    function renderClientsTable() {
+      const tbody = $("clientsTableBody");
+      const cached = getActiveCachedData();
+      const allClients = (cached && Array.isArray(cached.clients)) ? cached.clients : [];
+      const q = ($("clientFilter").value || "").trim().toLowerCase();
+      const filtered = q ? allClients.filter((c) => (c.email || "").toLowerCase().includes(q)) : allClients;
+
+      $("clientsCountBadge").textContent = String(allClients.length);
+
+      if (!allClients.length) {
+        tbody.innerHTML = `<tr><td colspan="5" style="color:var(--text-muted); text-align:center; padding:26px">Список клиентов пуст или ещё не загружен — нажмите «Обновить с VPS».</td></tr>`;
+        $("clientQrEmpty").style.display = "block";
+        $("clientQrPanel").style.display = "none";
+        return;
+      }
+
+      if (!filtered.length) {
+        tbody.innerHTML = `<tr><td colspan="5" style="color:var(--text-muted); text-align:center; padding:26px">Ничего не найдено по фильтру "${escapeHtml(q)}".</td></tr>`;
+        return;
+      }
+
+      if (!appState.selectedClientEmail || !allClients.some((c) => c.email === appState.selectedClientEmail)) {
+        appState.selectedClientEmail = filtered[0].email;
+      }
+
+      tbody.innerHTML = filtered.map((c) => {
+        const isSel = c.email === appState.selectedClientEmail;
+        const statusBtn = c.enable
+          ? `<button class="badge badge-ok toggle-pill btn-toggle-client" data-email="${escapeHtml(c.email)}" data-enable="0" title="Нажмите, чтобы временно отключить">Активен</button>`
+          : `<button class="badge badge-bad toggle-pill btn-toggle-client" data-email="${escapeHtml(c.email)}" data-enable="1" title="Нажмите, чтобы включить">Отключён</button>`;
+        return `
+          <tr class="clickable-row ${isSel ? "selected-row" : ""}" data-email="${escapeHtml(c.email)}">
+            <td><strong>${escapeHtml(c.email)}</strong></td>
+            <td>${statusBtn}</td>
+            <td class="badge-mono">${formatBytes(c.down)} / ${formatBytes(c.up)}</td>
+            <td style="font-size:12px; color:var(--text-muted)">${escapeHtml(formatClientQuota(c))}</td>
+            <td>
+              <div class="row" style="gap:6px">
+                <button class="btn btn-sm btn-copy-vless" data-email="${escapeHtml(c.email)}">Копировать</button>
+                <button class="btn btn-sm btn-edit-limits" data-email="${escapeHtml(c.email)}">Лимиты</button>
+                <button class="btn btn-sm btn-danger btn-del-client" data-email="${escapeHtml(c.email)}">Удалить</button>
+              </div>
+            </td>
+          </tr>
+        `;
+      }).join("");
+
+      tbody.querySelectorAll("tr.clickable-row").forEach((tr) => {
+        tr.addEventListener("click", (ev) => {
+          if (ev.target.closest("button")) return;
+          selectClientForQr(tr.dataset.email);
+        });
+      });
+
+      tbody.querySelectorAll(".btn-toggle-client").forEach((btn) => {
+        btn.addEventListener("click", () => toggleClient(btn.dataset.email, btn.dataset.enable === "1", btn));
+      });
+
+      tbody.querySelectorAll(".btn-edit-limits").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const cl = allClients.find((x) => x.email === btn.dataset.email);
+          if (cl) openLimitsModal(cl);
+        });
+      });
+
+      tbody.querySelectorAll(".btn-copy-vless").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const cl = allClients.find((x) => x.email === btn.dataset.email);
+          if (cl) copyText(cl.vless, `Ссылка ${cl.email}`);
+        });
+      });
+
+      tbody.querySelectorAll(".btn-del-client").forEach((btn) => {
+        btn.addEventListener("click", () => deleteClient(btn.dataset.email, btn));
+      });
+
+      const activeClient = allClients.find((c) => c.email === appState.selectedClientEmail);
+      if (activeClient) {
+        loadClientQr(activeClient);
+      }
+    }
+
+    async function selectClientForQr(email) {
+      appState.selectedClientEmail = email;
+      renderClientsTable();
+    }
+
+    async function loadClientQr(client) {
+      $("selectedClientTitle").textContent = `QR-код: ${client.email}`;
+      $("clientVlessText").textContent = client.vless;
+      $("clientQrEmpty").style.display = "none";
+      $("clientQrPanel").style.display = "block";
+
+      if (client._qr_svg) {
+        $("clientQrSvgBox").innerHTML = client._qr_svg;
+        return;
+      }
+
+      $("clientQrSvgBox").innerHTML = `<div style="width:210px;height:210px;display:grid;place-items:center;color:#0f172a">Генерация QR...</div>`;
+      try {
+        const res = await api("/api/qr", "POST", { data: client.vless });
+        if (res.ok) {
+          client._qr_svg = res.svg;
+          if (appState.selectedClientEmail === client.email) {
+            $("clientQrSvgBox").innerHTML = res.svg;
+          }
+        }
+      } catch (e) {
+        showToast(e.message, "bad");
+      }
+    }
+
+    async function refreshState() {
+      const data = await api("/api/state");
+      if (!data.ok) {
+        showToast(data.error || "Ошибка загрузки состояния", "bad");
+        return;
+      }
+      appState.servers = data.servers || [];
+      appState.activeId = data.active_id || "";
+      appState.tunnelActive = Boolean(data.tunnel_active);
+      appState.panelUrl = data.panel_url || "";
+      appState.happLink = data.happ_link || "";
+      appState.happQrSvg = data.happ_qr_svg || "";
+      appState.backups = data.backups || [];
+      if (Array.isArray(data.allowed_fingerprints) && data.allowed_fingerprints.length) {
+        appState.fingerprints = data.allowed_fingerprints;
+      }
+      appState.cachedStates = data.cached_states || {};
+
+      $("happLinkBox").textContent = appState.happLink;
+      $("happQrBox").innerHTML = appState.happQrSvg;
+
+      renderServers();
+      renderWorkspace();
+    }
+
+    async function autoSyncIfNeeded() {
+      const srv = getActiveServer();
+      if (!srv || !srv.ssh_key) return;
+      if (appState.cachedStates[srv.id] || appState.autoImportedIds.has(srv.id)) return;
+      appState.autoImportedIds.add(srv.id);
+      await importFromVps($("btnImportVps"), true);
+    }
+
+    async function selectServer(id) {
+      if (!id || id === appState.activeId) return;
+      appState.selectedClientEmail = "";
+      appState.showPass = false;
+      appState.rawLogsText = "";
+      $("targetDonorInput").value = "";
+      $("backupResult").textContent = "";
+      $("btnDownloadBackup").style.display = "none";
+      $("logsOutput").textContent = "Нажмите «Загрузить логи», чтобы прочитать журнал x-ui и Xray с VPS.";
+      await api("/api/servers/select", "POST", { id });
+      await refreshState();
+      await autoSyncIfNeeded();
+    }
+
+    function openServerModal(srv = null) {
+      $("serverModalTitle").textContent = srv ? `Редактировать: ${srv.name}` : "Добавить новый VPS";
+      $("fId").value = srv ? srv.id : "";
+      $("fName").value = srv ? srv.name : "";
+      $("fIp").value = srv ? srv.vps_ip : "";
+      $("fVpsPort").value = srv ? srv.vps_port : 443;
+      $("fSshPort").value = srv ? srv.ssh_port : 22;
+      $("fSshUser").value = srv ? srv.ssh_user : "root";
+      $("fSshKey").value = srv && srv.ssh_key ? srv.ssh_key : "";
+      $("fPanelPort").value = srv ? srv.panel_local_port : 5541;
+      $("fPanelPath").value = srv ? srv.panel_path : "/secret-path/";
+      $("fPanelUser").value = srv && srv.panel_username ? srv.panel_username : "";
+      $("fPanelPass").value = srv && srv.panel_password ? srv.panel_password : "";
+      $("fDonor").value = srv ? srv.active_donor : "speedtest.serverius.net";
+      openModal("serverModal");
+    }
+
+    async function saveServerForm(ev) {
+      ev.preventDefault();
+      const payload = {
+        id: $("fId").value.trim(),
+        name: $("fName").value.trim(),
+        vps_ip: $("fIp").value.trim(),
+        vps_port: Number($("fVpsPort").value || 443),
+        ssh_port: Number($("fSshPort").value || 22),
+        ssh_user: $("fSshUser").value.trim() || "root",
+        ssh_key: $("fSshKey").value.trim() || null,
+        panel_local_port: Number($("fPanelPort").value || 5541),
+        panel_path: $("fPanelPath").value.trim() || "/secret-path/",
+        panel_username: $("fPanelUser").value.trim(),
+        panel_password: $("fPanelPass").value.trim(),
+        active_donor: $("fDonor").value.trim() || "speedtest.serverius.net",
+        set_active: true,
+      };
+      const res = await api("/api/servers", "POST", payload);
+      if (!res.ok) {
+        showToast(res.error || "Ошибка сохранения сервера", "bad");
+        return;
+      }
+      closeModal("serverModal");
+      showToast(`Сервер ${payload.name} сохранён`, "ok");
+      await refreshState();
+    }
+
+    async function deleteActiveServer() {
+      const srv = getActiveServer();
+      if (!srv) return;
+      if (!confirm(`Удалить профиль сервера "${srv.name || srv.vps_ip}" из локальной конфигурации? (Сам VPS не затрагивается)`)) {
+        return;
+      }
+      const res = await api("/api/servers/delete", "POST", { id: srv.id });
+      if (!res.ok) {
+        showToast(res.error || "Ошибка удаления", "bad");
+        return;
+      }
+      showToast("Профиль сервера удалён", "info");
+      await refreshState();
+    }
+
+    async function importFromVps(btn, silent = false) {
+      const srv = getActiveServer();
+      if (!srv) return;
+      await withButtonBusy(btn, "Обновляю...", async () => {
+        const res = await api("/api/servers/import", "POST", { id: srv.id });
+        if (!res.ok) {
+          if (!silent && handleNeedsKey(res)) return;
+          if (!silent) showToast(res.error || "Ошибка импорта с VPS", "bad");
+          return;
+        }
+        appState.sshOkMap[srv.id] = true;
+        if (!silent) {
+          showToast(`Данные с VPS обновлены: клиентов ${(res.data.clients || []).length}`, "ok");
+        }
+        await refreshState();
+      });
+    }
+
+    async function checkSshKey(btn) {
+      const srv = getActiveServer();
+      if (!srv) return;
+      await withButtonBusy(btn, "Проверка SSH...", async () => {
+        const res = await api("/api/servers/ssh-check", "POST", { id: srv.id });
+        if (res.ok) {
+          appState.sshOkMap[srv.id] = true;
+          showToast(`Беспарольный SSH работает (${res.ssh_key})`, "ok");
+          await refreshState();
+        } else if (!res.needs_key) {
+          appState.sshOkMap[srv.id] = false;
+          const details = res.error || "Нет ответа от SSH-порта";
+          showToast(`Нет связи с ${srv.vps_ip}:${srv.ssh_port} — ${details}. Проверьте IP, порт SSH в «Изменить» или отключите активный VPN.`, "bad");
+        } else {
+          appState.sshOkMap[srv.id] = false;
+          $("sshModalText").textContent = res.error || "SSH-ключ на сервере пока не прописан.";
+          if (res.install_cmd) {
+            $("sshInstallCmdBox").textContent = res.install_cmd;
+            $("sshInstallCmdBox").style.display = "block";
+          }
+          openModal("sshKeyModal");
+        }
+      });
+    }
+
+    async function launchSshInstall(btn) {
+      const srv = getActiveServer();
+      if (!srv) return;
+      await withButtonBusy(btn, "Запуск окна...", async () => {
+        const res = await api("/api/servers/ssh-install", "POST", { id: srv.id });
+        if (!res.ok) {
+          showToast(res.message || "Не удалось запустить окно привязки", "bad");
+          return;
+        }
+        showToast(res.message || "Введите пароль root в открывшемся окне — панель подхватит ключ сама.", "info");
+        startSshAutoPoll(srv.id);
+      });
+    }
+
+    function startSshAutoPoll(serverId) {
+      stopSshPoll();
+      let tries = 0;
+      const box = $("sshPollStatus");
+      box.style.display = "block";
+      box.textContent = "Ожидаем ввод пароля в окне консоли... Проверяем готовность ключа автоматически.";
+
+      appState.sshPollTimer = setInterval(async () => {
+        tries += 1;
+        if (tries > 24) {
+          stopSshPoll();
+          return;
+        }
+        try {
+          const check = await api("/api/servers/ssh-check", "POST", { id: serverId });
+          if (check.ok) {
+            stopSshPoll();
+            appState.sshOkMap[serverId] = true;
+            closeModal("sshKeyModal");
+            showToast("SSH-ключ успешно привязан! Загружаю данные с VPS...", "ok");
+            await importFromVps($("btnImportVps"), false);
+            await runHealthCheck($("btnRunHealth"), true);
+          }
+        } catch (e) {}
+      }, 2500);
+    }
+
+    async function open3xuiPanel(btn) {
+      const srv = getActiveServer();
+      if (!srv) return;
+      await withButtonBusy(btn, "Подъём туннеля...", async () => {
+        const res = await api("/api/servers/tunnel", "POST", { id: srv.id, action: "start", open_os_browser: false });
+        appState.tunnelActive = Boolean(res.active);
+        renderWorkspace();
+        if (res.ok && res.panel_url) {
+          showToast("Туннель поднят — открываю 3x-ui в новой вкладке", "ok");
+          window.open(res.panel_url, "_blank", "noopener");
+          return;
+        }
+        if (res.needs_password) {
+          showToast(res.message, "info");
+          for (let i = 0; i < 6; i++) {
+            await new Promise((r) => setTimeout(r, 3000));
+            const st = await api("/api/servers/tunnel", "POST", { id: srv.id, action: "status" });
+            if (st.active) {
+              appState.tunnelActive = true;
+              renderWorkspace();
+              window.open(st.panel_url, "_blank", "noopener");
+              showToast("Туннель готов, панель 3x-ui открыта", "ok");
+              break;
+            }
+          }
+          return;
+        }
+        showToast(res.message || "Не удалось запустить туннель", "bad");
+      });
+    }
+
+    async function stopTunnel(btn) {
+      const srv = getActiveServer();
+      if (!srv) return;
+      await withButtonBusy(btn, "Остановка...", async () => {
+        const res = await api("/api/servers/tunnel", "POST", { id: srv.id, action: "stop" });
+        appState.tunnelActive = Boolean(res.active);
+        renderWorkspace();
+        showToast(res.message || "Готово", res.ok ? "ok" : "bad");
+      });
+    }
+
+    async function runHealthCheck(btn, silent = false) {
+      const srv = getActiveServer();
+      if (!srv) return;
+      await withButtonBusy(btn, "Сканирую узел...", async () => {
+        const res = await api("/api/servers/health", "POST", { id: srv.id });
+        if (!res.ok) {
+          if (!silent) showToast(res.error || "Ошибка диагностики", "bad");
+          return;
+        }
+        const r = res.report;
+        const hMap = { HEALTHY: ["ОТЛИЧНО (HEALTHY)", "var(--green)"], DEGRADED: ["С ЗАМЕЧАНИЯМИ", "var(--amber)"], CRITICAL: ["КРИТИЧНО", "var(--red)"] };
+        const [hLabel, hColor] = hMap[r.health_status] || [r.health_status, "var(--text)"];
+        $("kpiHealth").textContent = hLabel;
+        $("kpiHealth").style.color = hColor;
+        $("kpiHealthSub").textContent = `Туннель 3x-ui: ${r.port_panel_tunnel_open ? `поднят (HTTP ${r.panel_http_status})` : "остановлен"}`;
+
+        $("kpiPorts").textContent = `${r.port_vpn_open ? "443 OK" : "443 ЗАКРЫТ"} · ${r.port_ssh_open ? "SSH OK" : "SSH ЗАКРЫТ"}`;
+        $("kpiTlsSub").textContent = r.reality_handshake_ok
+          ? `TLS эмуляция OK (${r.reality_tls_version}${r.reality_cipher ? ", " + r.reality_cipher : ""})`
+          : "TLS handshake к Xray не удался";
+
+        $("kpiPing").textContent = r.ping_avg ? `${r.ping_avg} ms` : "Нет отклика";
+        $("kpiPingSub").textContent = r.ping_avg
+          ? `Мин ${r.ping_min} / Макс ${r.ping_max} ms · Джиттер ${r.jitter_ms} ms`
+          : "Сервер не отвечает на TCP 443";
+
+        const logs = [];
+        for (const w of (r.warnings || [])) logs.push(`<div class="diag-item warn">⚠ ${escapeHtml(w)}</div>`);
+        for (const d of (r.details || [])) logs.push(`<div class="diag-item">${escapeHtml(d)}</div>`);
+        $("healthLog").innerHTML = logs.join("") || `<div class="diag-item">Замечаний нет.</div>`;
+        if (!silent) {
+          showToast(`Диагностика завершена: ${r.health_status}`, r.health_status === "HEALTHY" ? "ok" : "info");
+        }
+      });
+    }
+
+    async function restartXui(btn) {
+      const srv = getActiveServer();
+      if (!srv) return;
+      if (!confirm(`Перезапустить службу x-ui на ${srv.vps_ip}? (Активные соединения переподключатся за 1-2 сек)`)) return;
+      await withButtonBusy(btn, "Перезапуск...", async () => {
+        const res = await api("/api/servers/xui-restart", "POST", { id: srv.id });
+        if (handleNeedsKey(res)) return;
+        showToast(res.ok ? res.message : (res.error || "Ошибка перезапуска"), res.ok ? "ok" : "bad");
+        if (res.ok) await importFromVps($("btnImportVps"), true);
+      });
+    }
+
+    async function setRuPolicy(blockRu, btn) {
+      const srv = getActiveServer();
+      if (!srv) return;
+      await withButtonBusy(btn, "Применение...", async () => {
+        const res = await api("/api/servers/ru-policy", "POST", { id: srv.id, block_ru: blockRu });
+        if (handleNeedsKey(res)) return;
+        if (!res.ok) {
+          showToast(res.error || "Ошибка смены политики РФ", "bad");
+          return;
+        }
+        showToast(blockRu ? "Блокировка РФ на сервере включена" : "Трафик РФ на сервере разрешён", "ok");
+        await refreshState();
+      });
+    }
+
+    async function createBackup(btn) {
+      const srv = getActiveServer();
+      if (!srv) return;
+      await withButtonBusy(btn, "Скачивание...", async () => {
+        const res = await api("/api/servers/backup", "POST", { id: srv.id });
+        if (handleNeedsKey(res)) return;
+        if (!res.ok) {
+          showToast(res.error || "Ошибка создания бэкапа", "bad");
+          return;
+        }
+        $("backupResult").textContent = `Сохранено (${res.size_kb} KB): ${res.path}`;
+        if (res.download_url) {
+          $("btnDownloadBackup").href = res.download_url;
+          $("btnDownloadBackup").style.display = "inline-flex";
+        }
+        showToast(`Бэкап x-ui.db создан (${res.size_kb} KB)`, "ok");
+        await refreshState();
+      });
+    }
+
+    async function restoreBackup(folder, btn) {
+      const srv = getActiveServer();
+      if (!srv || !folder) return;
+      if (!confirm(`Восстановить базу x-ui.db на сервере ${srv.vps_ip} из копии ${folder}?\n(Текущая база на сервере сохранится в x-ui.db.pre-restore.)`)) return;
+      await withButtonBusy(btn, "Откат...", async () => {
+        const res = await api("/api/servers/restore", "POST", { id: srv.id, folder });
+        if (handleNeedsKey(res)) return;
+        if (!res.ok) {
+          showToast(res.error || "Ошибка восстановления", "bad");
+          return;
+        }
+        showToast(res.message || "База восстановлена", "ok");
+        await importFromVps($("btnImportVps"), true);
+      });
+    }
+
+    async function addClient(btn) {
+      const srv = getActiveServer();
+      if (!srv) return;
+      const email = $("newClientEmail").value.trim();
+      if (!email) {
+        showToast("Введите имя клиента (напр. iphone)", "bad");
+        return;
+      }
+      await withButtonBusy(btn, "Создание...", async () => {
+        const res = await api("/api/servers/client-add", "POST", { id: srv.id, email });
+        if (handleNeedsKey(res)) return;
+        if (!res.ok) {
+          showToast(res.error || "Не удалось добавить клиента", "bad");
+          return;
+        }
+        $("newClientEmail").value = "";
+        appState.selectedClientEmail = res.email;
+        showResultQrModal(`Клиент ${res.email} добавлен`, "Отправьте QR-код или ссылку на устройство", res.vless, res.qr_svg, `${res.email}.svg`);
+        showToast(`Клиент ${res.email} создан`, "ok");
+        await importFromVps($("btnRefreshClients"), true);
+      });
+    }
+
+    async function toggleClient(email, enable, btn) {
+      const srv = getActiveServer();
+      if (!srv || !email) return;
+      await withButtonBusy(btn, "...", async () => {
+        const res = await api("/api/servers/client-toggle", "POST", { id: srv.id, email, enable });
+        if (handleNeedsKey(res)) return;
+        if (!res.ok) {
+          showToast(res.error || "Не удалось переключить клиента", "bad");
+          return;
+        }
+        showToast(enable ? `Клиент ${email} включён` : `Клиент ${email} отключён`, "ok");
+        await importFromVps($("btnRefreshClients"), true);
+      });
+    }
+
+    function openLimitsModal(client) {
+      $("limitsModalTitle").textContent = `Лимиты для ${client.email}`;
+      $("limEmail").value = client.email;
+      const gbVal = client.totalGB ? (Number(client.totalGB) / (1024 ** 3)).toFixed(1) : "0";
+      $("limGb").value = gbVal;
+      const daysVal = (client.expiryTime && Number(client.expiryTime) > Date.now())
+        ? Math.max(1, Math.ceil((Number(client.expiryTime) - Date.now()) / 86400000))
+        : 0;
+      $("limDays").value = String(daysVal);
+      $("limIp").value = String(client.limitIp || 0);
+      openModal("limitsModal");
+    }
+
+    async function saveLimitsForm(ev) {
+      ev.preventDefault();
+      const srv = getActiveServer();
+      if (!srv) return;
+      const payload = {
+        id: srv.id,
+        email: $("limEmail").value,
+        total_gb: Number($("limGb").value || 0),
+        days_valid: Number($("limDays").value || 0),
+        limit_ip: Number($("limIp").value || 0),
+      };
+      const res = await api("/api/servers/client-limits", "POST", payload);
+      if (handleNeedsKey(res)) return;
+      if (!res.ok) {
+        showToast(res.error || "Ошибка сохранения лимитов", "bad");
+        return;
+      }
+      closeModal("limitsModal");
+      showToast(`Лимиты для ${payload.email} сохранены`, "ok");
+      await importFromVps($("btnRefreshClients"), true);
+    }
+
+    async function deleteClient(email, btn) {
+      const srv = getActiveServer();
+      if (!srv || !email) return;
+      if (!confirm(`Удалить клиента "${email}" из VLESS inbound на VPS?`)) return;
+      await withButtonBusy(btn, "...", async () => {
+        const res = await api("/api/servers/client-delete", "POST", { id: srv.id, email });
+        if (handleNeedsKey(res)) return;
+        if (!res.ok) {
+          showToast(res.error || "Не удалось удалить клиента", "bad");
+          return;
+        }
+        showToast(`Клиент ${email} удалён`, "info");
+        await importFromVps($("btnRefreshClients"), true);
+      });
+    }
+
+    async function runScan(btn) {
+      const region = $("scanRegion").value;
+      const domains = $("scanCustomDomains").value.trim();
+      await withButtonBusy(btn, "Сканирую...", async () => {
+        const res = await api("/api/scan", "POST", domains ? { domains } : { region });
+        if (!res.ok) {
+          showToast(res.error || "Ошибка сканирования", "bad");
+          return;
+        }
+        appState.lastScanResults = res.results || [];
+        renderScanTable();
+        showToast(`Проверено доменов: ${res.count}`, "ok");
+      });
+    }
+
+    function renderScanTable() {
+      const list = appState.lastScanResults || [];
+      $("scanCountBadge").textContent = String(list.length);
+      const tbody = $("scanTableBody");
+      if (!list.length) {
+        tbody.innerHTML = `<tr><td colspan="9" style="color:var(--text-muted); text-align:center; padding:26px">Результатов нет.</td></tr>`;
+        return;
+      }
+
+      tbody.innerHTML = list.map((r) => {
+        const gradeCls = r.grade === "PERFECT" ? "badge-ok"
+          : r.grade === "GOOD" ? "badge-info"
+            : r.grade === "RISKY" ? "badge-warn" : "badge-bad";
+        const httpStr = r.http_status
+          ? (r.redirect_location ? `${r.http_status} ↗` : `${r.http_status}`)
+          : "—";
+        const cdnStr = r.is_cdn ? `<span class="badge badge-bad">${escapeHtml(r.cdn_provider || "CDN")}</span>` : `<span class="badge badge-ok">Direct</span>`;
+        return `
+          <tr>
+            <td><strong>${escapeHtml(r.domain)}</strong><div style="font-size:11px;color:var(--text-dim)">${escapeHtml(r.ip || "")}</div></td>
+            <td>${r.supports_tls13 ? '<span class="badge badge-ok">TLS 1.3</span>' : `<span class="badge badge-bad">${escapeHtml(r.tls_version)}</span>`}</td>
+            <td>${r.supports_h2 ? '<span class="badge badge-ok">h2</span>' : '<span class="badge badge-warn">нет h2</span>'}</td>
+            <td class="badge-mono" title="${escapeHtml(r.redirect_location || "")}">${escapeHtml(httpStr)}</td>
+            <td>${cdnStr}</td>
+            <td class="badge-mono">${r.total_rtt_ms ? `${r.total_rtt_ms} ms` : "—"}</td>
+            <td><strong>${r.score}</strong>/100</td>
+            <td><span class="badge ${gradeCls}">${escapeHtml(r.grade)}</span></td>
+            <td><button class="btn btn-sm btn-primary btn-pick-sni" data-domain="${escapeHtml(r.domain)}">Выбрать</button></td>
+          </tr>
+        `;
+      }).join("");
+
+      tbody.querySelectorAll(".btn-pick-sni").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          $("targetDonorInput").value = btn.dataset.domain;
+          showToast(`Выбран кандидат: ${btn.dataset.domain}`, "info");
+        });
+      });
+    }
+
+    async function switchDonor(btn) {
+      const srv = getActiveServer();
+      if (!srv) return;
+      const domain = $("targetDonorInput").value.trim();
+      const force = $("chkForceSwitch").checked;
+      if (!domain) {
+        showToast("Укажите домен SNI", "bad");
+        return;
+      }
+      await withButtonBusy(btn, "Применяю на VPS...", async () => {
+        const res = await api("/api/servers/switch-donor", "POST", { id: srv.id, domain, force });
+        if (handleNeedsKey(res)) return;
+        if (!res.ok) {
+          showToast(res.error || "Не удалось сменить SNI", "bad");
+          return;
+        }
+        showResultQrModal(
+          `SNI сменён на ${res.sni}`,
+          "Не забудьте обновить ссылку подключения на ваших устройствах!",
+          res.vless,
+          res.qr_svg,
+          `vless-${res.sni}.svg`
+        );
+        showToast(`Донор изменён на ${res.sni}`, "ok");
+        await importFromVps($("btnImportVps"), true);
+      });
+    }
+
+    async function saveRealitySettings(opts, btn) {
+      const srv = getActiveServer();
+      if (!srv) return;
+      await withButtonBusy(btn, "Применяю...", async () => {
+        const res = await api("/api/servers/reality-settings", "POST", { id: srv.id, ...opts });
+        if (handleNeedsKey(res)) return;
+        if (!res.ok) {
+          showToast(res.error || "Не удалось обновить параметры REALITY", "bad");
+          return;
+        }
+        showToast(`Обновлено (fp=${res.fp}, sid=${res.sid}) — обновляю ссылки клиентов...`, "ok");
+        await importFromVps($("btnImportVps"), true);
+      });
+    }
+
+    async function loadLogs(btn) {
+      const srv = getActiveServer();
+      if (!srv) return;
+      const lines = Number($("logLinesCount").value || 100);
+      await withButtonBusy(btn, "Загрузка...", async () => {
+        const res = await api("/api/servers/logs", "POST", { id: srv.id, lines });
+        if (handleNeedsKey(res)) return;
+        if (!res.ok) {
+          showToast(res.error || "Не удалось прочитать логи", "bad");
+          return;
+        }
+        let text = res.journal || "";
+        if (res.xray_error_log) {
+          text += `\n\n=== XRAY ERROR LOG ===\n${res.xray_error_log}`;
+        }
+        appState.rawLogsText = text.trim() || "Логи пусты.";
+        applyLogFilter();
+      });
+    }
+
+    function applyLogFilter() {
+      const q = ($("logFilterInput").value || "").trim().toLowerCase();
+      if (!appState.rawLogsText) return;
+      if (!q) {
+        $("logsOutput").textContent = appState.rawLogsText;
+        return;
+      }
+      const matched = appState.rawLogsText.split("\n").filter((ln) => ln.toLowerCase().includes(q));
+      $("logsOutput").textContent = matched.length ? matched.join("\n") : `Нет строк с "${q}".`;
+    }
+
+    let modalQrState = { vless: "", svg: "", filename: "qr.svg" };
+    function showResultQrModal(title, subtitle, vless, svg, filename) {
+      modalQrState = { vless, svg, filename };
+      $("qrModalTitle").textContent = title;
+      $("qrModalSubtitle").textContent = subtitle;
+      $("qrModalBox").innerHTML = svg || "";
+      $("qrModalVless").textContent = vless || "";
+      openModal("qrResultModal");
+    }
+
+    // Привязка событий
+    document.querySelectorAll(".tab-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll(".tab-btn").forEach((b) => b.classList.remove("active"));
+        document.querySelectorAll(".tab-panel").forEach((p) => p.classList.remove("active"));
+        btn.classList.add("active");
+        $(`tab-${btn.dataset.tab}`).classList.add("active");
+      });
+    });
+
+    $("btnAddServer").addEventListener("click", () => openServerModal(null));
+    $("btnEmptyAdd").addEventListener("click", () => openServerModal(null));
+    $("btnEditServer").addEventListener("click", () => openServerModal(getActiveServer()));
+    $("btnDeleteServer").addEventListener("click", deleteActiveServer);
+    $("btnCloseServerModal").addEventListener("click", () => closeModal("serverModal"));
+    $("btnCancelServerModal").addEventListener("click", () => closeModal("serverModal"));
+    $("serverForm").addEventListener("submit", saveServerForm);
+
+    $("btnSshCheck").addEventListener("click", (e) => checkSshKey(e.currentTarget));
+    $("btnImportVps").addEventListener("click", (e) => importFromVps(e.currentTarget, false));
+    $("btnOpenPanel").addEventListener("click", (e) => open3xuiPanel(e.currentTarget));
+    $("btnStopTunnel").addEventListener("click", (e) => stopTunnel(e.currentTarget));
+
+    $("btnRunHealth").addEventListener("click", (e) => runHealthCheck(e.currentTarget, false));
+    $("btnRestartXui").addEventListener("click", (e) => restartXui(e.currentTarget));
+    $("btnBlockRu").addEventListener("click", (e) => setRuPolicy(true, e.currentTarget));
+    $("btnAllowRu").addEventListener("click", (e) => setRuPolicy(false, e.currentTarget));
+    $("btnCreateBackup").addEventListener("click", (e) => createBackup(e.currentTarget));
+    $("btnRefreshBackups").addEventListener("click", () => refreshState());
+    $("btnOpenBackups").addEventListener("click", async () => {
+      const res = await api("/api/backups/open-folder", "POST", {});
+      if (!res.ok) showToast(res.error || "Ошибка", "bad");
+    });
+
+    $("btnCopyUrl").addEventListener("click", () => copyText($("credUrl").textContent, "URL панели"));
+    $("btnCopyUser").addEventListener("click", () => copyText(getActiveServer()?.panel_username || "", "Логин"));
+    $("btnCopyPass").addEventListener("click", () => copyText(getActiveServer()?.panel_password || "", "Пароль"));
+    $("btnTogglePass").addEventListener("click", () => {
+      appState.showPass = !appState.showPass;
+      renderWorkspace();
+    });
+
+    $("btnAddClient").addEventListener("click", (e) => addClient(e.currentTarget));
+    $("btnRefreshClients").addEventListener("click", (e) => importFromVps(e.currentTarget, false));
+    $("clientFilter").addEventListener("input", renderClientsTable);
+    $("btnCopyClientVless").addEventListener("click", () => copyText($("clientVlessText").textContent, "VLESS ссылка"));
+    $("btnCopyQrPng").addEventListener("click", () => copyQrPngToClipboard($("clientVlessText").textContent, `${appState.selectedClientEmail || "qr"}.png`));
+    $("btnSaveClientQrPng").addEventListener("click", async () => {
+      const vless = $("clientVlessText").textContent;
+      const res = await fetch("/api/qr/png", {
+        method: "POST",
+        headers: { "X-Radar-Token": RADAR_TOKEN, "Content-Type": "application/json" },
+        body: JSON.stringify({ data: vless }),
+      });
+      if (res.ok) downloadBlob(await res.blob(), `${appState.selectedClientEmail || "client"}.png`);
+    });
+    $("btnSaveClientQr").addEventListener("click", () => downloadSvg($("clientQrSvgBox").innerHTML, `${appState.selectedClientEmail || "client"}.svg`));
+    $("btnCopyFriendGuide").addEventListener("click", () => {
+      const vless = $("clientVlessText").textContent;
+      if (!vless) return;
+      const msg = [
+        "Подключение к быстрому VPN (VLESS-REALITY):",
+        "",
+        "1. Установите приложение:",
+        "• iPhone / Mac / Windows: Happ",
+        "• Android: Happ или v2rayNG",
+        "• iPhone альтернатива: V2Box / Streisand",
+        "",
+        "2. Скопируйте ссылку ниже и вставьте в приложение через «+» -> Импорт из буфера обмена:",
+        vless,
+        "",
+        "3. Совет: включите в настройках приложения «Обход РФ / Bypass Russia», чтобы российские сайты и банки открывались напрямую без отключения VPN.",
+      ].join("\n");
+      copyText(msg, "Инструкция для друга");
+    });
+
+    $("btnRunScan").addEventListener("click", (e) => runScan(e.currentTarget));
+    $("btnSwitchDonor").addEventListener("click", (e) => switchDonor(e.currentTarget));
+
+    $("btnCopyHapp").addEventListener("click", () => copyText(appState.happLink, "Пресет Happ"));
+    $("btnSaveHappQr").addEventListener("click", () => downloadSvg(appState.happQrSvg, "happ-ru-direct.svg"));
+    $("btnLaunchHapp").addEventListener("click", async (e) => {
+      await withButtonBusy(e.currentTarget, "Открытие...", async () => {
+        const res = await api("/api/happ/launch", "POST", {});
+        showToast(res.ok ? res.message : res.error, res.ok ? "ok" : "bad");
+      });
+    });
+
+    $("btnSaveFingerprint").addEventListener("click", (e) => saveRealitySettings({ fingerprint: $("advFingerprint").value }, e.currentTarget));
+    $("btnRegenSid").addEventListener("click", (e) => {
+      if (confirm("Сгенерировать новый основной shortId? Потребуется обновить ссылку на клиентах.")) {
+        saveRealitySettings({ regenerate_sid: true }, e.currentTarget);
+      }
+    });
+    $("btnLoadLogs").addEventListener("click", (e) => loadLogs(e.currentTarget));
+    $("logFilterInput").addEventListener("input", applyLogFilter);
+
+    $("btnCloseSshModal").addEventListener("click", () => closeModal("sshKeyModal"));
+    $("btnLaunchSshInstallModal").addEventListener("click", (e) => launchSshInstall(e.currentTarget));
+    $("btnRecheckSshModal").addEventListener("click", async (e) => {
+      closeModal("sshKeyModal");
+      await checkSshKey(e.currentTarget);
+    });
+
+    $("btnCloseQrModal").addEventListener("click", () => closeModal("qrResultModal"));
+    $("btnModalCopyVless").addEventListener("click", () => copyText(modalQrState.vless, "VLESS ссылка"));
+    $("btnModalCopyPng").addEventListener("click", () => copyQrPngToClipboard(modalQrState.vless, modalQrState.filename.replace(".svg", ".png")));
+    $("btnModalSaveQr").addEventListener("click", () => downloadSvg(modalQrState.svg, modalQrState.filename));
+
+    $("btnCloseLimitsModal").addEventListener("click", () => closeModal("limitsModal"));
+    $("btnCancelLimitsModal").addEventListener("click", () => closeModal("limitsModal"));
+    $("limitsForm").addEventListener("submit", saveLimitsForm);
+
+    $("btnShutdownServer").addEventListener("click", async () => {
+      if (!confirm("Остановить локальный веб-сервер Reality Control Center?")) return;
+      try {
+        await api("/api/shutdown", "POST", {});
+      } catch (e) {}
+      document.body.innerHTML = `
+        <div style="min-height:100vh;display:grid;place-items:center;text-align:center;padding:24px">
+          <div>
+            <h2>Сервер панели остановлен</h2>
+            <p style="color:#94a3b8">Вкладку можно закрыть. Для повторного запуска откройте <code>start.bat</code> или выполните <code>python app.py</code>.</p>
+          </div>
+        </div>`;
+    });
+
+    (async () => {
+      try {
+        await refreshState();
+        await autoSyncIfNeeded();
+      } catch (e) {
+        showToast(e.message, "bad");
+      }
+    })();
+  </script>
+</body>
+</html>

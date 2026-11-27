@@ -1,0 +1,10 @@
+{
+  "vps_ip": "YOUR_VPS_IP",
+  "vps_port": 443,
+  "ssh_port": 22,
+  "ssh_user": "root",
+  "ssh_key": null,
+  "panel_local_port": 5541,
+  "panel_path": "/your-secret-path/",
+  "active_donor": "www.uva.nl"
+}
