@@ -1,6 +1,7 @@
 """
 Модуль мониторинга здоровья и безопасности сервера VPS (Sentinel Watchdog).
-Проверяет доступность портов, эмулирует TLS handshake к ядру Xray и замеряет джиттер.
+Проверяет доступность портов, эмулирует TLS handshake к ядру Xray,
+валидирует реальный SSH-туннель к 3x-ui и замеряет джиттер.
 """
 
 from dataclasses import dataclass, field
@@ -21,6 +22,7 @@ from control_center.config import (
     DEFAULT_VPS_PORT,
     normalize_panel_path,
 )
+from control_center.tunnel import TunnelManager
 
 
 @dataclass
@@ -78,7 +80,7 @@ class VpsSentinel:
             return False, 0.0
 
     def measure_jitter(self, count: int = 5) -> Tuple[List[float], float, float, float, float]:
-        """Делает серию сетевых замеров для расчёта среднего RTT и джиттера (вариации задержки)."""
+        """Делает серию сетевых замеров для расчёта среднего RTT и джиттера."""
         samples: List[float] = []
         for idx in range(count):
             ok, lat = self.check_tcp_port(self.vps_ip, self.vpn_port, timeout=2.0)
@@ -103,9 +105,7 @@ class VpsSentinel:
         return samples, round(p_min, 2), round(p_avg, 2), round(p_max, 2), round(jitter, 2)
 
     def probe_reality_handshake(self) -> Tuple[bool, str, str, str]:
-        """
-        Эмулирует реальное TLS-рукопожатие клиента к порту VPS с активным SNI донора.
-        """
+        """Эмулирует реальное TLS-рукопожатие клиента к порту VPS с активным SNI донора."""
         ctx = ssl.create_default_context()
         ctx.check_hostname = False
         ctx.verify_mode = ssl.CERT_NONE
@@ -123,10 +123,27 @@ class VpsSentinel:
                     cipher = sslobj.cipher()[0] if sslobj.cipher() else "Unknown"
                     return True, ver, cipher, "Успешное TLS рукопожатие с Xray"
         except Exception as e:
-            return False, "None", "None", f"Сбой TLS: {str(e)}"
+            return False, "None", "None", f"Сбой TLS: {e}"
 
     def check_local_panel_tunnel(self) -> Tuple[bool, int]:
-        """Проверяет локальный SSH-туннель к веб-панели 3x-ui (строго в обход системного прокси)."""
+        """Проверяет локальный SSH-туннель к панели 3x-ui (исключая сторонние не-SSH сервисы)."""
+        port_open, _ = self.check_tcp_port("127.0.0.1", self.panel_port, timeout=1.0)
+        if not port_open:
+            return False, 0
+
+        try:
+            tm = TunnelManager(
+                vps_ip=self.vps_ip,
+                panel_port=self.panel_port,
+                panel_path=self.panel_path,
+                ssh_port=self.ssh_port,
+            )
+            owner_state, _ = tm._inspect_port_owner()
+            if owner_state == "foreign":
+                return False, 0
+        except Exception:
+            pass
+
         url = f"http://127.0.0.1:{self.panel_port}{self.panel_path}"
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         try:
@@ -134,7 +151,8 @@ class VpsSentinel:
             with opener.open(req, timeout=2.0) as resp:
                 return True, int(resp.getcode())
         except urllib.error.HTTPError as e:
-            return True, int(e.code)
+            code = int(e.code)
+            return code in (401, 403), code
         except Exception:
             return False, 0
 
@@ -182,8 +200,15 @@ class VpsSentinel:
         report.panel_http_status = tun_code
         if tun_ok:
             report.details.append(f"Локальный SSH-туннель к 3x-ui активен на 127.0.0.1:{self.panel_port} (HTTP {tun_code}).")
+        elif tun_code == 404:
+            report.warnings.append(f"Локальный порт {self.panel_port} вернул HTTP 404 на пути '{self.panel_path}' — проверьте секретный путь 3x-ui.")
 
-        if report.port_vpn_open and report.reality_handshake_ok and report.port_ssh_open:
+        if (
+            report.port_vpn_open
+            and report.reality_handshake_ok
+            and report.reality_tls_version == "TLSv1.3"
+            and report.port_ssh_open
+        ):
             report.health_status = "HEALTHY (OPTIMAL)" if report.jitter_ms < 15.0 else "HEALTHY (HIGH JITTER)"
         elif report.port_vpn_open:
             report.health_status = "DEGRADED"

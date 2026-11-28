@@ -89,7 +89,10 @@ def main(argv: Optional[List[str]] = None):
     parser.add_argument("--no-open", action="store_true", help="Не открывать браузер автоматически")
     args, _ = parser.parse_known_args(argv)
 
-    preferred_port = max(1, int(args.port or DEFAULT_WEB_PORT))
+    if args.port < 1 or args.port > 65535:
+        parser.error("--port должен быть в диапазоне от 1 до 65535")
+
+    preferred_port = int(args.port)
 
     if _is_panel_already_running(preferred_port):
         url = f"http://127.0.0.1:{preferred_port}/"

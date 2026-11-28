@@ -1,12 +1,15 @@
 """
 Модуль конфигурации Reality Control Center.
-Содержит настройки по умолчанию, потокобезопасную загрузку/атомарное сохранение локального конфига
+Содержит настройки по умолчанию, строгую валидацию профилей,
+потокобезопасную загрузку/атомарное сохранение локального конфига
 и списки региональных доноров: Нидерланды (NL), Финляндия (FI), Литва (LT), Европа (EU).
 """
 
 from dataclasses import asdict, dataclass, field
+import ipaddress
 import json
 import os
+import re
 import threading
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -19,6 +22,18 @@ DEFAULT_PANEL_PATH = "/secret-path/"
 DEFAULT_ACTIVE_DONOR = "www.uva.nl"
 
 _CONFIG_LOCK = threading.RLock()
+_LEGACY_FLAT_KEYS = (
+    "vps_ip",
+    "vps_port",
+    "ssh_port",
+    "ssh_user",
+    "ssh_key",
+    "panel_local_port",
+    "panel_path",
+    "active_donor",
+)
+_HOSTNAME_LABEL_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
+_SSH_USER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.-]{0,31}$")
 
 # Региональные пулы доноров для REALITY (разбиты по странам и зонам)
 REGIONAL_CANDIDATES: Dict[str, List[str]] = {
@@ -115,8 +130,70 @@ KNOWN_CDN_HEADERS = [
 
 def normalize_panel_path(raw_path: str) -> str:
     """Единообразно нормализует URL-путь панели к виду '/secret/' или '/'."""
-    stripped = (raw_path or DEFAULT_PANEL_PATH).strip().strip("/")
+    cleaned = (raw_path or DEFAULT_PANEL_PATH).strip()
+    if any(ch in cleaned for ch in ("\r", "\n", "\x00")):
+        raise ValueError("Путь панели содержит недопустимые управляющие символы.")
+    stripped = cleaned.strip("/")
     return f"/{stripped}/" if stripped else "/"
+
+
+def validate_vps_host(raw_host: Any) -> str:
+    """Проверяет, что адрес VPS — корректный IPv4/IPv6 или hostname по RFC без shell-метасимволов."""
+    host = str(raw_host or "").strip()
+    if host.startswith("[") and host.endswith("]") and ":" in host:
+        host = host[1:-1].strip()
+    if not host or len(host) > 253:
+        raise ValueError("Укажите корректный IP-адрес или домен VPS.")
+    if any(ch.isspace() or ch in "&|;`$><\"'\\!{}()*?[]\r\n\x00" for ch in host):
+        raise ValueError("Адрес VPS содержит недопустимые символы.")
+    try:
+        ip_obj = ipaddress.ip_address(host)
+        return str(ip_obj)
+    except ValueError:
+        pass
+    labels = host.rstrip(".").split(".")
+    if not labels or any(not _HOSTNAME_LABEL_RE.match(lbl) for lbl in labels):
+        raise ValueError(f"Некорректный адрес VPS: {host}")
+    if host.startswith("-"):
+        raise ValueError(f"Некорректный адрес VPS: {host}")
+    return host.lower()
+
+
+def validate_ssh_user(raw_user: Any) -> str:
+    """Проверяет безопасное имя пользователя SSH (без ведущих дефисов и метасимволов)."""
+    user = str(raw_user or "root").strip() or "root"
+    if not _SSH_USER_RE.match(user):
+        raise ValueError("Недопустимое имя SSH-пользователя (допустимы латиница, цифры, _, ., -; не может начинаться с '-').")
+    return user
+
+
+def validate_port(raw_port: Any, default: Optional[int] = None, label: str = "порт") -> int:
+    """Проверяет, что порт — целое число в диапазоне 1..65535."""
+    if (raw_port is None or raw_port == "") and default is not None:
+        raw_port = default
+    if isinstance(raw_port, bool):
+        raise ValueError(f"Некорректное значение поля '{label}'.")
+    try:
+        if isinstance(raw_port, float):
+            if not raw_port.is_integer():
+                raise ValueError
+            val = int(raw_port)
+        else:
+            val = int(str(raw_port).strip()) if isinstance(raw_port, str) else int(raw_port)
+    except (TypeError, ValueError):
+        raise ValueError(f"Поле '{label}' должно быть целым числом от 1 до 65535.")
+    if val < 1 or val > 65535:
+        raise ValueError(f"Поле '{label}' должно быть в диапазоне от 1 до 65535 (получено {val}).")
+    return val
+
+
+def validate_active_donor(raw_donor: Any, default: str = DEFAULT_ACTIVE_DONOR) -> str:
+    """Проверяет имя SNI-донора (отклоняет пробелы и shell-метасимволы)."""
+    donor = str(raw_donor or default).strip() or default
+    donor = donor.replace("https://", "").replace("http://", "").split("/")[0].split(":")[0].strip()
+    if any(ch.isspace() or ch in "&|;`$><\"'\\!{}()*?[]\r\n\x00" for ch in donor):
+        raise ValueError("Домен SNI содержит недопустимые символы.")
+    return donor.lower()
 
 
 @dataclass
@@ -137,19 +214,27 @@ class ServerProfile:
     ru_policy: str = "unknown"
 
     def __post_init__(self) -> None:
-        self.vps_port = int(self.vps_port or DEFAULT_VPS_PORT)
-        self.ssh_port = int(self.ssh_port or DEFAULT_SSH_PORT)
-        self.panel_local_port = int(self.panel_local_port or DEFAULT_PANEL_LOCAL_PORT)
+        self.vps_ip = validate_vps_host(self.vps_ip)
+        self.vps_port = validate_port(self.vps_port, DEFAULT_VPS_PORT, "vps_port")
+        self.ssh_port = validate_port(self.ssh_port, DEFAULT_SSH_PORT, "ssh_port")
+        self.panel_local_port = validate_port(self.panel_local_port, DEFAULT_PANEL_LOCAL_PORT, "panel_local_port")
         self.panel_path = normalize_panel_path(self.panel_path)
-        self.ssh_user = (self.ssh_user or "root").strip() or "root"
-        self.active_donor = (self.active_donor or DEFAULT_ACTIVE_DONOR).strip() or DEFAULT_ACTIVE_DONOR
+        self.ssh_user = validate_ssh_user(self.ssh_user)
+        self.active_donor = validate_active_donor(self.active_donor, DEFAULT_ACTIVE_DONOR)
+        if self.ssh_key is not None:
+            cleaned_key = str(self.ssh_key).strip()
+            if any(ch in cleaned_key for ch in ("\r", "\n", "\x00")):
+                raise ValueError("Путь к SSH-ключу содержит недопустимые символы.")
+            self.ssh_key = cleaned_key or None
+        self.name = str(self.name or self.vps_ip).strip() or self.vps_ip
 
     @classmethod
     def from_dict(cls, raw: Dict[str, Any]) -> "ServerProfile":
         valid_fields = {f.name for f in cls.__dataclass_fields__.values()}
         filtered = {k: v for k, v in raw.items() if k in valid_fields}
         if not filtered.get("id"):
-            filtered["id"] = f"srv-{str(filtered.get('vps_ip', 'default')).replace('.', '-')}"
+            safe_ip = re.sub(r"[^A-Za-z0-9_-]", "-", str(filtered.get("vps_ip", "default"))).strip("-") or "default"
+            filtered["id"] = f"srv-{safe_ip}"
         if not filtered.get("name"):
             filtered["name"] = str(filtered.get("vps_ip", "VPS"))
         return cls(**filtered)
@@ -175,14 +260,26 @@ def _read_raw_local_config() -> Dict[str, Any]:
 
 
 def _atomic_write_json(path: str, data: Dict[str, Any]) -> bool:
-    """Атомарно записывает JSON через временный файл и os.replace()."""
-    tmp_path = f"{path}.tmp"
+    """Атомарно записывает JSON через временный файл (с правами 0o600 на POSIX) и os.replace()."""
+    tmp_path = f"{path}.tmp.{threading.get_ident()}"
     try:
         parent = os.path.dirname(path)
         if parent:
             os.makedirs(parent, exist_ok=True)
-        with open(tmp_path, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2, ensure_ascii=False)
+        if os.name != "nt":
+            fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as f:
+                    json.dump(data, f, indent=2, ensure_ascii=False)
+            except Exception:
+                raise
+            try:
+                os.chmod(tmp_path, 0o600)
+            except OSError:
+                pass
+        else:
+            with open(tmp_path, "w", encoding="utf-8") as f:
+                json.dump(data, f, indent=2, ensure_ascii=False)
         os.replace(tmp_path, path)
         return True
     except Exception:
@@ -195,31 +292,39 @@ def _atomic_write_json(path: str, data: Dict[str, Any]) -> bool:
 
 
 def load_servers() -> Tuple[List[ServerProfile], str]:
-    """Загружает список серверов из config.local.json (с миграцией старого плоского формата)."""
+    """Загружает список серверов из config.local.json (без воскрешения удалённого последнего сервера)."""
     with _CONFIG_LOCK:
         data = _read_raw_local_config()
         servers: List[ServerProfile] = []
 
-        if isinstance(data.get("servers"), list) and data["servers"]:
+        if "servers" in data and isinstance(data["servers"], list):
             for item in data["servers"]:
                 if isinstance(item, dict) and item.get("vps_ip"):
-                    servers.append(ServerProfile.from_dict(item))
-        elif data.get("vps_ip") and data.get("vps_ip") != "YOUR_VPS_IP":
-            servers.append(ServerProfile.from_dict({
-                "id": "srv-default",
-                "name": data.get("vps_ip"),
-                "vps_ip": data.get("vps_ip", DEFAULT_VPS_IP),
-                "vps_port": int(data.get("vps_port", DEFAULT_VPS_PORT)),
-                "ssh_port": int(data.get("ssh_port", DEFAULT_SSH_PORT)),
-                "ssh_user": data.get("ssh_user", "root"),
-                "ssh_key": data.get("ssh_key"),
-                "panel_local_port": int(data.get("panel_local_port", DEFAULT_PANEL_LOCAL_PORT)),
-                "panel_path": data.get("panel_path", DEFAULT_PANEL_PATH),
-                "active_donor": data.get("active_donor", DEFAULT_ACTIVE_DONOR),
-            }))
+                    try:
+                        servers.append(ServerProfile.from_dict(item))
+                    except ValueError:
+                        continue
+        elif "servers" not in data and data.get("vps_ip") and data.get("vps_ip") != "YOUR_VPS_IP":
+            try:
+                servers.append(ServerProfile.from_dict({
+                    "id": "srv-default",
+                    "name": data.get("vps_ip"),
+                    "vps_ip": data.get("vps_ip", DEFAULT_VPS_IP),
+                    "vps_port": data.get("vps_port", DEFAULT_VPS_PORT),
+                    "ssh_port": data.get("ssh_port", DEFAULT_SSH_PORT),
+                    "ssh_user": data.get("ssh_user", "root"),
+                    "ssh_key": data.get("ssh_key"),
+                    "panel_local_port": data.get("panel_local_port", DEFAULT_PANEL_LOCAL_PORT),
+                    "panel_path": data.get("panel_path", DEFAULT_PANEL_PATH),
+                    "active_donor": data.get("active_donor", DEFAULT_ACTIVE_DONOR),
+                }))
+            except ValueError:
+                pass
 
         active_id = str(data.get("active_server_id") or "")
-        if servers and not any(s.id == active_id for s in servers):
+        if not servers:
+            active_id = ""
+        elif not any(s.id == active_id for s in servers):
             active_id = servers[0].id
         return servers, active_id
 
@@ -228,7 +333,9 @@ def save_servers(servers: List[ServerProfile], active_id: str = "") -> bool:
     """Потокобезопасно и атомарно сохраняет список серверов в config.local.json."""
     with _CONFIG_LOCK:
         data = _read_raw_local_config()
-        if servers and not any(s.id == active_id for s in servers):
+        if not servers:
+            active_id = ""
+        elif not any(s.id == active_id for s in servers):
             active_id = servers[0].id
 
         data["servers"] = [asdict(s) for s in servers]
@@ -244,6 +351,9 @@ def save_servers(servers: List[ServerProfile], active_id: str = "") -> bool:
             data["panel_local_port"] = int(active.panel_local_port)
             data["panel_path"] = active.panel_path
             data["active_donor"] = active.active_donor
+        else:
+            for k in _LEGACY_FLAT_KEYS:
+                data.pop(k, None)
 
         return _atomic_write_json(get_local_config_path(), data)
 
@@ -264,6 +374,40 @@ def upsert_server(profile: ServerProfile, set_active: bool = True) -> Tuple[List
             active_id = profile.id
         save_servers(servers, active_id)
         return servers, active_id
+
+
+def update_existing_server_fields(
+    server_id: str,
+    expected_ip: Optional[str] = None,
+    **fields: Any,
+) -> Optional[ServerProfile]:
+    """Атомарно обновляет указанные поля только у существующего профиля, не затирая параллельные правки."""
+    with _CONFIG_LOCK:
+        servers, active_id = load_servers()
+        for idx, srv in enumerate(servers):
+            if srv.id != server_id:
+                continue
+            if expected_ip and srv.vps_ip != expected_ip:
+                return None
+            raw = asdict(srv)
+            for k, v in fields.items():
+                if k in raw:
+                    raw[k] = v
+            updated = ServerProfile.from_dict(raw)
+            servers[idx] = updated
+            save_servers(servers, active_id)
+            return updated
+        return None
+
+
+def select_active_server(server_id: str) -> Tuple[bool, List[ServerProfile], str]:
+    """Атомарно переключает активный сервер под _CONFIG_LOCK."""
+    with _CONFIG_LOCK:
+        servers, active_id = load_servers()
+        if not any(s.id == server_id for s in servers):
+            return False, servers, active_id
+        save_servers(servers, server_id)
+        return True, servers, server_id
 
 
 def delete_server(server_id: str) -> Tuple[List[ServerProfile], str]:
@@ -308,7 +452,7 @@ class RadarConfig:
             self.panel_local_port = int(active.panel_local_port)
             self.panel_path = active.panel_path
             self.active_donor = active.active_donor
-        elif data:
+        elif data and "servers" not in data:
             if "vps_ip" in data:
                 self.vps_ip = data["vps_ip"]
             if "vps_port" in data:
@@ -337,14 +481,14 @@ class RadarConfig:
     def save_active_donor(self, new_donor: str) -> bool:
         """Сохраняет нового активного донора в config.local.json и обновляет состояние в памяти."""
         with _CONFIG_LOCK:
-            self.active_donor = new_donor
+            self.active_donor = validate_active_donor(new_donor)
             servers, active_id = load_servers()
             if servers:
                 for s in servers:
                     if s.id == active_id or s.vps_ip == self.vps_ip:
-                        s.active_donor = new_donor
+                        s.active_donor = self.active_donor
                 return save_servers(servers, active_id)
 
             data = _read_raw_local_config()
-            data["active_donor"] = new_donor
+            data["active_donor"] = self.active_donor
             return _atomic_write_json(get_local_config_path(), data)

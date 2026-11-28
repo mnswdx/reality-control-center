@@ -1,6 +1,6 @@
 # 🎛️ Reality Control Center
 
-[![Version: v1.5.1](https://img.shields.io/badge/Version-v1.5.1-brightgreen.svg)](https://github.com/mnswdx/reality-control-center)
+[![Version: v1.5.2](https://img.shields.io/badge/Version-v1.5.2-brightgreen.svg)](https://github.com/mnswdx/reality-control-center)
 [![License: Unlicense](https://img.shields.io/badge/License-Unlicense-blue.svg)](LICENSE)
 [![Python: 3.10+](https://img.shields.io/badge/Python-3.10+-yellow.svg)]()
 [![Platform: Windows | Linux | macOS](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS-blue.svg)]()
