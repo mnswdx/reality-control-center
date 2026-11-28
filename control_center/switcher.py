@@ -1,8 +1,9 @@
 """
 Модуль ротации SNI-донора на VPS для Reality Control Center.
-Обновляет настройки Xray в SQLite (/etc/x-ui/x-ui.db) через SSH и перезапускает x-ui.
+Безопасно останавливает x-ui, обновляет настройки Xray в /etc/x-ui/x-ui.db и запускает службу.
 """
 
+import shlex
 import subprocess
 from typing import Dict, Tuple
 
@@ -30,58 +31,74 @@ def validate_donor_candidate(donor: str, timeout: float = 3.5) -> Tuple[bool, st
 
 
 def apply_donor_on_server(config: RadarConfig, new_donor: str) -> Tuple[bool, str, Dict[str, str]]:
-    """Обновляет /etc/x-ui/x-ui.db на VPS через SSH и перезапускает службу x-ui."""
-    remote_python_script = f"""python3 - '{new_donor}' << 'EOF'
-import sqlite3, json, sys, os
+    """Безопасно обновляет /etc/x-ui/x-ui.db на VPS (с остановкой и запуском x-ui) и вычисляет pbk."""
+    quoted_donor = shlex.quote(new_donor)
+    remote_python_script = f"""python3 - {quoted_donor} << 'EOF'
+import sqlite3, json, os, re, subprocess, sys
 
 db_path = "/etc/x-ui/x-ui.db"
 if not os.path.exists(db_path):
     print("ERR: База данных /etc/x-ui/x-ui.db не найдена")
     sys.exit(1)
 
-conn = sqlite3.connect(db_path)
-cur = conn.cursor()
-cur.execute("SELECT id, stream_settings, settings, port, remark FROM inbounds WHERE port = 443 OR (protocol = 'vless' AND enable = 1) ORDER BY CASE WHEN port = 443 THEN 0 ELSE 1 END, id ASC")
-row = cur.fetchone()
-if not row:
-    print("ERR: Активный Inbound VLESS-REALITY не найден в базе")
-    sys.exit(1)
-
-inbound_id, s_raw, set_raw, port, remark = row
+was_active = subprocess.run(["systemctl", "is-active", "x-ui"], capture_output=True, text=True).stdout.strip() == "active"
+subprocess.run(["systemctl", "stop", "x-ui"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+conn = None
 try:
+    conn = sqlite3.connect(db_path)
+    cur = conn.cursor()
+    cur.execute(
+        "SELECT id, stream_settings, settings, port, remark FROM inbounds "
+        "WHERE protocol = 'vless' ORDER BY CASE WHEN port = 443 THEN 0 ELSE 1 END, enable DESC, id ASC LIMIT 1"
+    )
+    row = cur.fetchone()
+    if not row:
+        print("ERR: Активный Inbound VLESS-REALITY не найден в базе")
+        sys.exit(1)
+
+    inbound_id, s_raw, set_raw, port, remark = row
     stream = json.loads(s_raw)
     settings = json.loads(set_raw)
-except Exception as e:
-    print(f"ERR: Ошибка парсинга JSON: {{e}}")
-    sys.exit(1)
+    if "realitySettings" not in stream:
+        print("ERR: Поле realitySettings отсутствует в stream_settings")
+        sys.exit(1)
 
-if "realitySettings" not in stream:
-    print("ERR: Поле realitySettings отсутствует в stream_settings")
-    sys.exit(1)
+    new_sni = sys.argv[1]
+    r_set = stream["realitySettings"]
+    r_set["dest"] = f"{{new_sni}}:443"
+    if "target" in r_set:
+        r_set["target"] = f"{{new_sni}}:443"
+    r_set["serverNames"] = [new_sni]
 
-new_sni = sys.argv[1]
-r_set = stream["realitySettings"]
-r_set["dest"] = f"{{new_sni}}:443"
-if "target" in r_set:
-    r_set["target"] = f"{{new_sni}}:443"
-r_set["serverNames"] = [new_sni]
+    cur.execute("UPDATE inbounds SET stream_settings = ? WHERE id = ?", (json.dumps(stream), inbound_id))
+    conn.commit()
 
-cur.execute("UPDATE inbounds SET stream_settings = ? WHERE id = ?", (json.dumps(stream), inbound_id))
-conn.commit()
-conn.close()
-
-clients = settings.get("clients", [{{}}])
-client = clients[0] if clients else {{}}
-uuid = client.get("id", "")
-email = client.get("email", "user")
-flow = client.get("flow", "xtls-rprx-vision")
-r_sub = r_set.get("settings", {{}})
-pub_key = r_sub.get("publicKey", "")
-fp = r_sub.get("fingerprint", "chrome")
-short_ids = r_set.get("shortIds", [""])
-short_id = short_ids[0] if short_ids else ""
-
-print(f"OK|{{uuid}}|{{pub_key}}|{{short_id}}|{{flow}}|{{port}}|{{remark or 'Reality'}}|{{email}}|{{fp}}")
+    clients = settings.get("clients", [{{}}])
+    client = clients[0] if clients else {{}}
+    uid = client.get("id", "")
+    email = client.get("email", "user")
+    flow = client.get("flow", "xtls-rprx-vision")
+    r_sub = r_set.get("settings") or {{}}
+    pub_key = r_sub.get("publicKey", "")
+    if not pub_key and r_set.get("privateKey"):
+        xb = "/usr/local/x-ui/bin/xray-linux-amd64"
+        if os.path.exists(xb):
+            try:
+                ko = subprocess.check_output([xb, "x25519", "-i", r_set["privateKey"]], text=True)
+                km = re.search(r'(?:Public(?:\\s*key)?|Password)[^:]*:\\s*(\\S+)', ko, re.I)
+                if km:
+                    pub_key = km.group(1)
+            except Exception:
+                pass
+    fp = r_sub.get("fingerprint", "chrome")
+    short_ids = r_set.get("shortIds", [""])
+    short_id = short_ids[0] if short_ids else ""
+    print(f"OK|{{uid}}|{{pub_key}}|{{short_id}}|{{flow}}|{{port}}|{{remark or 'Reality'}}|{{email}}|{{fp}}")
+finally:
+    if conn is not None:
+        conn.close()
+    if was_active:
+        subprocess.run(["systemctl", "start", "x-ui"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 EOF
 """
 
@@ -94,7 +111,7 @@ EOF
     if config.ssh_key:
         ssh_cmd.extend(["-i", config.ssh_key, "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes"])
     ssh_cmd.append(f"{config.ssh_user}@{config.vps_ip}")
-    ssh_cmd.append(f"{remote_python_script} && systemctl restart x-ui")
+    ssh_cmd.append(remote_python_script)
 
     try:
         res = subprocess.run(ssh_cmd, capture_output=True, text=True, timeout=45)
@@ -106,7 +123,7 @@ EOF
     out = (res.stdout or "").strip()
     err = (res.stderr or "").strip()
     if res.returncode != 0:
-        if "Permission denied" in err or "Permission denied" in out:
+        if any(m in (err + out) for m in ("Permission denied", "Authentication failed", "Host key verification failed")):
             return False, "Отказано в доступе по SSH. Проверьте ключ.", {}
         return False, f"Ошибка на сервере (код {res.returncode}): {err or out}", {}
 

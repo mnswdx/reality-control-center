@@ -598,13 +598,16 @@
         <div class="brand-icon">R</div>
         <div>
           <div class="brand-title">Reality Control Center</div>
-          <div class="brand-sub">Веб-консоль VLESS-REALITY · v1.5</div>
+          <div class="brand-sub">Веб-консоль VLESS-REALITY · v1.5.1</div>
         </div>
       </div>
 
       <div class="sidebar-head">
         <span class="section-label">Мои серверы (VPS)</span>
-        <button class="btn btn-sm btn-primary" id="btnAddServer">+ Добавить</button>
+        <div class="row" style="gap:6px">
+          <button class="btn btn-sm" id="btnProbeAll" title="Проверить доступность и пинг всех серверов">Проверить</button>
+          <button class="btn btn-sm btn-primary" id="btnAddServer">+ Добавить</button>
+        </div>
       </div>
 
       <div class="server-list" id="serverList"></div>
@@ -681,7 +684,12 @@
             <div class="card">
               <div class="card-header">
                 <h3 class="card-title">Ресурсы и службы VPS</h3>
-                <button class="btn btn-sm btn-warning" id="btnRestartXui">Перезапустить x-ui</button>
+                <div class="row">
+                  <label style="display:flex; align-items:center; gap:5px; font-size:12px; color:var(--text-muted); cursor:pointer">
+                    <input type="checkbox" id="chkAutoTel"> Авто (15с)
+                  </label>
+                  <button class="btn btn-sm btn-warning" id="btnRestartXui">Перезапустить x-ui</button>
+                </div>
               </div>
               <div class="meter-list">
                 <div>
@@ -758,8 +766,12 @@
                 <span class="badge badge-neutral" id="ruPolicyBadge">Статус неизвестен</span>
               </div>
               <p class="card-desc">
-                Если блокировка включена, трафик на российские IP и <code>.ru / .su / .рф</code> сбрасывается прямо на VPS. Перед смелыми правками можно в 1 клик сохранить бэкап базы <code>x-ui.db</code>.
+                Если блокировка включена, трафик на российские IP и <code>.ru / .su / .рф</code> сбрасывается прямо на VPS. Для точного срабатывания правил по доменам у Inbound должен быть включён <code>Sniffing</code>.
               </p>
+              <div class="row" style="margin-bottom:10px">
+                <span class="badge badge-neutral" id="sniffingBadge">Sniffing: —</span>
+                <button class="btn btn-sm" id="btnEnableSniffing">Включить Sniffing на VPS</button>
+              </div>
               <div class="row" style="margin-bottom:12px">
                 <button class="btn btn-success" id="btnBlockRu">Блокировать РФ на VPS</button>
                 <button class="btn btn-warning" id="btnAllowRu">Разрешить РФ на VPS</button>
@@ -995,6 +1007,9 @@
             <div class="card-header">
               <h3 class="card-title">Системные логи x-ui / Xray</h3>
               <div class="row">
+                <label style="display:flex; align-items:center; gap:5px; font-size:12px; color:var(--text-muted); cursor:pointer">
+                  <input type="checkbox" id="chkAutoLogs"> Авто (15с)
+                </label>
                 <input class="input" id="logFilterInput" placeholder="Фильтр строк (error, tls...)">
                 <select class="select" id="logLinesCount">
                   <option value="50">50 строк</option>
@@ -1062,7 +1077,7 @@
         </div>
         <div class="form-field full">
           <label>Активный SNI-домен</label>
-          <input class="input" id="fDonor" value="speedtest.serverius.net">
+          <input class="input" id="fDonor" value="www.uva.nl">
         </div>
         <div class="form-field full row" style="justify-content:flex-end; margin-top:6px">
           <button type="button" class="btn" id="btnCancelServerModal">Отмена</button>
@@ -1147,12 +1162,15 @@
       servers: [],
       activeId: "",
       tunnelActive: false,
+      tunnelOwnerIp: null,
       panelUrl: "",
       happLink: "",
       happQrSvg: "",
       backups: [],
       fingerprints: ["chrome", "firefox", "safari", "ios", "android", "edge", "random"],
       cachedStates: {},
+      healthCache: {},
+      probeMap: {},
       selectedClientEmail: "",
       showPass: false,
       lastScanResults: [],
@@ -1160,6 +1178,8 @@
       rawLogsText: "",
       autoImportedIds: new Set(),
       sshPollTimer: null,
+      autoTelTimer: null,
+      autoLogsTimer: null,
     };
 
     const $ = (id) => document.getElementById(id);
@@ -1310,7 +1330,7 @@
 
     function stopSshPoll() {
       if (appState.sshPollTimer) {
-        clearInterval(appState.sshPollTimer);
+        clearTimeout(appState.sshPollTimer);
         appState.sshPollTimer = null;
       }
       $("sshPollStatus").style.display = "none";
@@ -1415,11 +1435,17 @@
           : srv.ru_policy === "allow"
             ? `<span class="badge badge-warn">RU: ALLOW</span>`
             : `<span class="badge badge-neutral">RU: ?</span>`;
+        const pr = appState.probeMap[srv.id];
+        const probeBadge = pr
+          ? (pr.ok
+              ? `<span class="badge badge-ok">${escapeHtml(pr.rtt_ms)} мс</span>`
+              : `<span class="badge badge-bad">офлайн</span>`)
+          : "";
         return `
           <div class="server-card ${isActive ? "active" : ""}" data-srv-id="${escapeHtml(srv.id)}">
             <div class="srv-top">
               <div class="srv-name">${escapeHtml(srv.name || srv.vps_ip)}</div>
-              ${ruBadge}
+              <div class="row" style="gap:4px">${probeBadge}${ruBadge}</div>
             </div>
             <div class="srv-meta">
               <span>${escapeHtml(srv.vps_ip)}:${escapeHtml(srv.vps_port)}</span>
@@ -1466,16 +1492,24 @@
           ? `<span class="badge badge-warn">РФ на сервере: ALLOW</span>`
           : `<span class="badge badge-neutral">РФ на сервере: не проверено</span>`;
 
+      const tunnelConflict = Boolean(appState.tunnelActive && appState.tunnelOwnerIp && appState.tunnelOwnerIp !== srv.vps_ip);
+      const conflictTag = tunnelConflict
+        ? `<span class="badge badge-warn">Порт ${escapeHtml(srv.panel_local_port)} занят: ${escapeHtml(appState.tunnelOwnerIp)}</span>`
+        : "";
+
       $("activeTags").innerHTML = `
         <span class="badge badge-neutral badge-mono">SNI: ${escapeHtml(srv.active_donor)}</span>
         <span class="badge badge-neutral badge-mono">3x-ui: 127.0.0.1:${escapeHtml(srv.panel_local_port)}${escapeHtml(srv.panel_path)}</span>
         ${sshTag}
         ${ruTag}
+        ${conflictTag}
       `;
 
       $("btnStopTunnel").style.display = appState.tunnelActive ? "inline-flex" : "none";
-      $("tunnelBadge").className = `badge ${appState.tunnelActive ? "badge-ok" : "badge-neutral"}`;
-      $("tunnelBadge").textContent = appState.tunnelActive ? "Туннель активен" : "Туннель остановлен";
+      $("tunnelBadge").className = `badge ${tunnelConflict ? "badge-warn" : appState.tunnelActive ? "badge-ok" : "badge-neutral"}`;
+      $("tunnelBadge").textContent = tunnelConflict
+        ? `Занят другим VPS (${appState.tunnelOwnerIp})`
+        : appState.tunnelActive ? "Туннель активен" : "Туннель остановлен";
 
       $("credUrl").textContent = appState.panelUrl || `http://127.0.0.1:${srv.panel_local_port}${srv.panel_path}`;
       $("credUser").textContent = srv.panel_username || "— (нажмите Обновить с VPS)";
@@ -1508,6 +1542,21 @@
       }
 
       const cached = getActiveCachedData();
+      const sn = cached && cached.sniffing;
+      const dStrat = (cached && cached.domain_strategy) || "";
+      if (sn && typeof sn.enabled === "boolean") {
+        $("sniffingBadge").className = `badge ${sn.enabled ? "badge-ok" : "badge-warn"}`;
+        $("sniffingBadge").textContent = sn.enabled
+          ? `Sniffing: ВКЛ${dStrat ? ` · ${dStrat}` : ""}`
+          : `Sniffing: ВЫКЛ${dStrat ? ` · ${dStrat}` : ""}`;
+        $("btnEnableSniffing").style.display = sn.enabled ? "none" : "inline-flex";
+      } else {
+        $("sniffingBadge").className = "badge badge-neutral";
+        $("sniffingBadge").textContent = "Sniffing: не проверено";
+        $("btnEnableSniffing").style.display = "inline-flex";
+      }
+
+      renderHealthReport(appState.healthCache[srv.id] || null);
       renderTelemetry(cached);
       renderClientsTable();
       renderAdvancedTab(cached);
@@ -1634,6 +1683,7 @@
       appState.servers = data.servers || [];
       appState.activeId = data.active_id || "";
       appState.tunnelActive = Boolean(data.tunnel_active);
+      appState.tunnelOwnerIp = data.tunnel_owner_ip || null;
       appState.panelUrl = data.panel_url || "";
       appState.happLink = data.happ_link || "";
       appState.happQrSvg = data.happ_qr_svg || "";
@@ -1685,7 +1735,7 @@
       $("fPanelPath").value = srv ? srv.panel_path : "/secret-path/";
       $("fPanelUser").value = srv && srv.panel_username ? srv.panel_username : "";
       $("fPanelPass").value = srv && srv.panel_password ? srv.panel_password : "";
-      $("fDonor").value = srv ? srv.active_donor : "speedtest.serverius.net";
+      $("fDonor").value = srv ? srv.active_donor : "www.uva.nl";
       openModal("serverModal");
     }
 
@@ -1703,7 +1753,7 @@
         panel_path: $("fPanelPath").value.trim() || "/secret-path/",
         panel_username: $("fPanelUser").value.trim(),
         panel_password: $("fPanelPass").value.trim(),
-        active_donor: $("fDonor").value.trim() || "speedtest.serverius.net",
+        active_donor: $("fDonor").value.trim() || "www.uva.nl",
         set_active: true,
       };
       const res = await api("/api/servers", "POST", payload);
@@ -1711,9 +1761,16 @@
         showToast(res.error || "Ошибка сохранения сервера", "bad");
         return;
       }
+      if (payload.id) {
+        delete appState.sshOkMap[payload.id];
+        delete appState.healthCache[payload.id];
+        delete appState.probeMap[payload.id];
+        appState.autoImportedIds.delete(payload.id);
+      }
       closeModal("serverModal");
       showToast(`Сервер ${payload.name} сохранён`, "ok");
       await refreshState();
+      await autoSyncIfNeeded();
     }
 
     async function deleteActiveServer() {
@@ -1727,8 +1784,27 @@
         showToast(res.error || "Ошибка удаления", "bad");
         return;
       }
+      delete appState.sshOkMap[srv.id];
+      delete appState.healthCache[srv.id];
+      delete appState.probeMap[srv.id];
+      appState.autoImportedIds.delete(srv.id);
       showToast("Профиль сервера удалён", "info");
       await refreshState();
+    }
+
+    async function probeAllServers(btn) {
+      await withButtonBusy(btn, "Пинг...", async () => {
+        const res = await api("/api/servers/probe-all", "POST", {});
+        if (!res.ok) {
+          showToast(res.error || "Ошибка проверки серверов", "bad");
+          return;
+        }
+        appState.probeMap = res.probes || {};
+        renderServers();
+        const total = Object.keys(appState.probeMap).length;
+        const alive = Object.values(appState.probeMap).filter((p) => p.ok).length;
+        showToast(`Проверка серверов: доступно ${alive} из ${total}`, alive === total ? "ok" : "info");
+      });
     }
 
     async function importFromVps(btn, silent = false) {
@@ -1795,7 +1871,11 @@
       box.style.display = "block";
       box.textContent = "Ожидаем ввод пароля в окне консоли... Проверяем готовность ключа автоматически.";
 
-      appState.sshPollTimer = setInterval(async () => {
+      const tick = async () => {
+        if (!$("sshKeyModal").classList.contains("open")) {
+          stopSshPoll();
+          return;
+        }
         tries += 1;
         if (tries > 24) {
           stopSshPoll();
@@ -1810,18 +1890,34 @@
             showToast("SSH-ключ успешно привязан! Загружаю данные с VPS...", "ok");
             await importFromVps($("btnImportVps"), false);
             await runHealthCheck($("btnRunHealth"), true);
+            return;
+          }
+          if (!check.needs_key) {
+            stopSshPoll();
+            showToast(check.error || "Сервер перестал отвечать по SSH", "bad");
+            return;
           }
         } catch (e) {}
-      }, 2500);
+        appState.sshPollTimer = setTimeout(tick, 2500);
+      };
+
+      appState.sshPollTimer = setTimeout(tick, 2500);
     }
 
-    async function open3xuiPanel(btn) {
+    async function open3xuiPanel(btn, switchExisting = false) {
       const srv = getActiveServer();
       if (!srv) return;
       await withButtonBusy(btn, "Подъём туннеля...", async () => {
-        const res = await api("/api/servers/tunnel", "POST", { id: srv.id, action: "start", open_os_browser: false });
+        const res = await api("/api/servers/tunnel", "POST", { id: srv.id, action: "start", open_os_browser: false, switch_existing: switchExisting });
         appState.tunnelActive = Boolean(res.active);
+        appState.tunnelOwnerIp = res.owner_ip || null;
         renderWorkspace();
+        if (res.busy_other && !switchExisting) {
+          if (confirm(`Локальный порт ${srv.panel_local_port} сейчас занят туннелем к ${res.owner_ip}.\n\nПереключить туннель на ${srv.vps_ip}?`)) {
+            await open3xuiPanel(btn, true);
+          }
+          return;
+        }
         if (res.ok && res.panel_url) {
           showToast("Туннель поднят — открываю 3x-ui в новой вкладке", "ok");
           window.open(res.panel_url, "_blank", "noopener");
@@ -1834,6 +1930,7 @@
             const st = await api("/api/servers/tunnel", "POST", { id: srv.id, action: "status" });
             if (st.active) {
               appState.tunnelActive = true;
+              appState.tunnelOwnerIp = st.owner_ip || srv.vps_ip;
               renderWorkspace();
               window.open(st.panel_url, "_blank", "noopener");
               showToast("Туннель готов, панель 3x-ui открыта", "ok");
@@ -1852,9 +1949,56 @@
       await withButtonBusy(btn, "Остановка...", async () => {
         const res = await api("/api/servers/tunnel", "POST", { id: srv.id, action: "stop" });
         appState.tunnelActive = Boolean(res.active);
+        appState.tunnelOwnerIp = res.owner_ip || null;
         renderWorkspace();
         showToast(res.message || "Готово", res.ok ? "ok" : "bad");
       });
+    }
+
+    function renderHealthReport(r) {
+      if (!r) {
+        $("kpiHealth").textContent = "Не проверено";
+        $("kpiHealth").style.color = "var(--text)";
+        $("kpiHealthSub").textContent = "Нажмите «Проверить здоровье»";
+        $("kpiPorts").textContent = "—";
+        $("kpiTlsSub").textContent = "TLS 1.3 эмуляция не запускалась";
+        $("kpiPing").textContent = "—";
+        $("kpiPingSub").textContent = "Средний RTT до порта 443";
+        $("healthLog").innerHTML = `<div class="diag-item" style="color:var(--text-muted)">Диагностика для этого сервера ещё не запускалась в текущей сессии.</div>`;
+        return;
+      }
+
+      const st = String(r.health_status || "");
+      let hLabel = st;
+      let hColor = "var(--text)";
+      if (st.startsWith("HEALTHY")) {
+        hLabel = st === "HEALTHY (HIGH JITTER)" ? "НОРМА (HIGH JITTER)" : "ОТЛИЧНО (HEALTHY)";
+        hColor = "var(--green)";
+      } else if (st.startsWith("DEGRADED")) {
+        hLabel = "С ЗАМЕЧАНИЯМИ";
+        hColor = "var(--amber)";
+      } else if (st.startsWith("CRITICAL")) {
+        hLabel = "КРИТИЧНО (DOWN)";
+        hColor = "var(--red)";
+      }
+      $("kpiHealth").textContent = hLabel;
+      $("kpiHealth").style.color = hColor;
+      $("kpiHealthSub").textContent = `Туннель 3x-ui: ${r.port_panel_tunnel_open ? `поднят (HTTP ${r.panel_http_status})` : "остановлен"}`;
+
+      $("kpiPorts").textContent = `${r.port_vpn_open ? "443 OK" : "443 ЗАКРЫТ"} · ${r.port_ssh_open ? "SSH OK" : "SSH ЗАКРЫТ"}`;
+      $("kpiTlsSub").textContent = r.reality_handshake_ok
+        ? `TLS эмуляция OK (${r.reality_tls_version}${r.reality_cipher ? ", " + r.reality_cipher : ""})`
+        : "TLS handshake к Xray не удался";
+
+      $("kpiPing").textContent = r.ping_avg ? `${r.ping_avg} ms` : "Нет отклика";
+      $("kpiPingSub").textContent = r.ping_avg
+        ? `Мин ${r.ping_min} / Макс ${r.ping_max} ms · Джиттер ${r.jitter_ms} ms`
+        : "Сервер не отвечает на TCP 443";
+
+      const logs = [];
+      for (const w of (r.warnings || [])) logs.push(`<div class="diag-item warn">⚠ ${escapeHtml(w)}</div>`);
+      for (const d of (r.details || [])) logs.push(`<div class="diag-item">${escapeHtml(d)}</div>`);
+      $("healthLog").innerHTML = logs.join("") || `<div class="diag-item">Замечаний нет.</div>`;
     }
 
     async function runHealthCheck(btn, silent = false) {
@@ -1866,30 +2010,27 @@
           if (!silent) showToast(res.error || "Ошибка диагностики", "bad");
           return;
         }
-        const r = res.report;
-        const hMap = { HEALTHY: ["ОТЛИЧНО (HEALTHY)", "var(--green)"], DEGRADED: ["С ЗАМЕЧАНИЯМИ", "var(--amber)"], CRITICAL: ["КРИТИЧНО", "var(--red)"] };
-        const [hLabel, hColor] = hMap[r.health_status] || [r.health_status, "var(--text)"];
-        $("kpiHealth").textContent = hLabel;
-        $("kpiHealth").style.color = hColor;
-        $("kpiHealthSub").textContent = `Туннель 3x-ui: ${r.port_panel_tunnel_open ? `поднят (HTTP ${r.panel_http_status})` : "остановлен"}`;
-
-        $("kpiPorts").textContent = `${r.port_vpn_open ? "443 OK" : "443 ЗАКРЫТ"} · ${r.port_ssh_open ? "SSH OK" : "SSH ЗАКРЫТ"}`;
-        $("kpiTlsSub").textContent = r.reality_handshake_ok
-          ? `TLS эмуляция OK (${r.reality_tls_version}${r.reality_cipher ? ", " + r.reality_cipher : ""})`
-          : "TLS handshake к Xray не удался";
-
-        $("kpiPing").textContent = r.ping_avg ? `${r.ping_avg} ms` : "Нет отклика";
-        $("kpiPingSub").textContent = r.ping_avg
-          ? `Мин ${r.ping_min} / Макс ${r.ping_max} ms · Джиттер ${r.jitter_ms} ms`
-          : "Сервер не отвечает на TCP 443";
-
-        const logs = [];
-        for (const w of (r.warnings || [])) logs.push(`<div class="diag-item warn">⚠ ${escapeHtml(w)}</div>`);
-        for (const d of (r.details || [])) logs.push(`<div class="diag-item">${escapeHtml(d)}</div>`);
-        $("healthLog").innerHTML = logs.join("") || `<div class="diag-item">Замечаний нет.</div>`;
+        appState.healthCache[srv.id] = res.report;
+        renderHealthReport(res.report);
         if (!silent) {
-          showToast(`Диагностика завершена: ${r.health_status}`, r.health_status === "HEALTHY" ? "ok" : "info");
+          const isHealthy = String(res.report.health_status || "").startsWith("HEALTHY");
+          showToast(`Диагностика завершена: ${res.report.health_status}`, isHealthy ? "ok" : "info");
         }
+      });
+    }
+
+    async function enableSniffing(btn) {
+      const srv = getActiveServer();
+      if (!srv) return;
+      await withButtonBusy(btn, "Включаю...", async () => {
+        const res = await api("/api/servers/enable-sniffing", "POST", { id: srv.id });
+        if (handleNeedsKey(res)) return;
+        if (!res.ok) {
+          showToast(res.error || "Не удалось включить Sniffing", "bad");
+          return;
+        }
+        showToast("Sniffing (http/tls/quic) включён и x-ui перезапущен", "ok");
+        await importFromVps($("btnImportVps"), true);
       });
     }
 
@@ -2194,6 +2335,7 @@
       });
     });
 
+    $("btnProbeAll").addEventListener("click", (e) => probeAllServers(e.currentTarget));
     $("btnAddServer").addEventListener("click", () => openServerModal(null));
     $("btnEmptyAdd").addEventListener("click", () => openServerModal(null));
     $("btnEditServer").addEventListener("click", () => openServerModal(getActiveServer()));
@@ -2209,8 +2351,50 @@
 
     $("btnRunHealth").addEventListener("click", (e) => runHealthCheck(e.currentTarget, false));
     $("btnRestartXui").addEventListener("click", (e) => restartXui(e.currentTarget));
+    $("btnEnableSniffing").addEventListener("click", (e) => enableSniffing(e.currentTarget));
     $("btnBlockRu").addEventListener("click", (e) => setRuPolicy(true, e.currentTarget));
     $("btnAllowRu").addEventListener("click", (e) => setRuPolicy(false, e.currentTarget));
+
+    $("chkAutoTel").addEventListener("change", (e) => {
+      if (appState.autoTelTimer) {
+        clearInterval(appState.autoTelTimer);
+        appState.autoTelTimer = null;
+      }
+      if (e.currentTarget.checked) {
+        appState.autoTelTimer = setInterval(() => {
+          if ($("tab-overview").classList.contains("active")) {
+            importFromVps(null, true);
+          }
+        }, 15000);
+      }
+    });
+
+    $("chkAutoLogs").addEventListener("change", (e) => {
+      if (appState.autoLogsTimer) {
+        clearInterval(appState.autoLogsTimer);
+        appState.autoLogsTimer = null;
+      }
+      if (e.currentTarget.checked) {
+        loadLogs(null);
+        appState.autoLogsTimer = setInterval(() => {
+          if ($("tab-advanced").classList.contains("active")) {
+            loadLogs(null);
+          }
+        }, 15000);
+      }
+    });
+
+    document.querySelectorAll(".modal-backdrop").forEach((bd) => {
+      bd.addEventListener("click", (ev) => {
+        if (ev.target === bd) closeModal(bd.id);
+      });
+    });
+
+    document.addEventListener("keydown", (ev) => {
+      if (ev.key === "Escape") {
+        document.querySelectorAll(".modal-backdrop.open").forEach((bd) => closeModal(bd.id));
+      }
+    });
     $("btnCreateBackup").addEventListener("click", (e) => createBackup(e.currentTarget));
     $("btnRefreshBackups").addEventListener("click", () => refreshState());
     $("btnOpenBackups").addEventListener("click", async () => {

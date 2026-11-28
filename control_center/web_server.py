@@ -1,6 +1,6 @@
 """
 Локальный веб-сервер (127.0.0.1) для панели управления Reality Control Center.
-Обеспечивает REST API поверх модулей radar/* с защитой сессионным X-Radar-Token.
+Обеспечивает REST API поверх модулей control_center/* с защитой сессионным X-Radar-Token.
 """
 
 from dataclasses import asdict
@@ -29,6 +29,7 @@ from control_center.config import (
     delete_server,
     get_candidates_by_region,
     load_servers,
+    normalize_panel_path,
     save_servers,
     upsert_server,
 )
@@ -49,13 +50,6 @@ def _find_free_port(preferred: int = 18765) -> int:
             except OSError:
                 continue
     return preferred
-
-
-def _normalize_panel_path(raw_path: str) -> str:
-    """Приводит URL-путь панели к виду '/secret/' или '/'."""
-    cleaned = (raw_path or DEFAULT_PANEL_PATH).strip()
-    stripped = cleaned.strip("/")
-    return f"/{stripped}/" if stripped else "/"
 
 
 def _slugify_server_id(raw_ip: str, existing_ids: set) -> str:
@@ -90,7 +84,6 @@ class ControlCenterApp:
         self.port: int = 0
         self.httpd: Optional[ThreadingHTTPServer] = None
         self.lock = threading.Lock()
-        # Кэш последнего импортированного состояния по id сервера
         self.server_cache: Dict[str, Dict[str, Any]] = {}
 
     def get_server_by_id(self, server_id: str) -> Tuple[Optional[ServerProfile], List[ServerProfile], str]:
@@ -129,10 +122,13 @@ class ControlCenterApp:
         active_srv = next((s for s in servers if s.id == active_id), servers[0] if servers else None)
 
         tunnel_active = False
+        tunnel_owner_ip: Optional[str] = None
         panel_url = ""
         if active_srv:
             tm = self.build_tunnel_manager(active_srv)
             tunnel_active = tm.is_tunnel_active()
+            if tunnel_active:
+                tunnel_owner_ip = tm.get_active_tunnel_target()
             panel_url = tm.get_panel_url()
 
         happ_link, happ_payload = generate_happ_turbo_link()
@@ -146,6 +142,7 @@ class ControlCenterApp:
             "servers": [asdict(s) for s in servers],
             "active_id": active_id,
             "tunnel_active": tunnel_active,
+            "tunnel_owner_ip": tunnel_owner_ip,
             "panel_url": panel_url,
             "backups_dir": str(self.backups_dir),
             "backups": self.build_backups_payload(active_srv),
@@ -165,7 +162,6 @@ def _make_handler(app: ControlCenterApp):
         protocol_version = "HTTP/1.1"
 
         def log_message(self, format: str, *args: Any) -> None:
-            # Подавляем стандартный шумный лог запросов HTTPServer в консоли
             return
 
         def _send_bytes(self, status: int, body: bytes, content_type: str, extra_headers: Optional[Dict[str, str]] = None) -> None:
@@ -273,15 +269,19 @@ def _make_handler(app: ControlCenterApp):
                 except Exception:
                     self._send_json({"ok": False, "error": "Недопустимый путь к файлу бэкапа."}, HTTPStatus.FORBIDDEN)
                     return
+                if target_file.suffix.lower() not in (".db", ".txt"):
+                    self._send_json({"ok": False, "error": "Недопустимый тип файла для скачивания."}, HTTPStatus.FORBIDDEN)
+                    return
                 if not target_file.is_file():
                     self._send_json({"ok": False, "error": "Файл бэкапа не найден."}, HTTPStatus.NOT_FOUND)
                     return
+                safe_name = re.sub(r"[^A-Za-z0-9._-]", "_", target_file.name) or "x-ui.db"
                 data = target_file.read_bytes()
                 self._send_bytes(
                     HTTPStatus.OK,
                     data,
                     "application/octet-stream",
-                    {"Content-Disposition": f'attachment; filename="{target_file.name}"'},
+                    {"Content-Disposition": f'attachment; filename="{safe_name}"'},
                 )
                 return
 
@@ -305,60 +305,44 @@ def _make_handler(app: ControlCenterApp):
                 self._send_json({"ok": False, "error": f"Внутренняя ошибка сервера: {e}"}, HTTPStatus.INTERNAL_SERVER_ERROR)
 
         def _dispatch_post(self, path: str, data: Dict[str, Any]) -> None:
-            if path == "/api/servers":
-                self._handle_save_server(data)
-            elif path == "/api/servers/select":
-                self._handle_select_server(data)
-            elif path == "/api/servers/delete":
-                self._handle_delete_server(data)
-            elif path == "/api/servers/import":
-                self._handle_import_server(data)
-            elif path == "/api/servers/health":
-                self._handle_health_server(data)
-            elif path == "/api/servers/tunnel":
-                self._handle_tunnel_server(data)
-            elif path == "/api/servers/ssh-check":
-                self._handle_ssh_check(data)
-            elif path == "/api/servers/ssh-install":
-                self._handle_ssh_install(data)
-            elif path == "/api/servers/client-add":
-                self._handle_client_add(data)
-            elif path == "/api/servers/client-delete":
-                self._handle_client_delete(data)
-            elif path == "/api/servers/client-toggle":
-                self._handle_client_toggle(data)
-            elif path == "/api/servers/client-limits":
-                self._handle_client_limits(data)
-            elif path == "/api/servers/reality-settings":
-                self._handle_reality_settings(data)
-            elif path == "/api/servers/xui-restart":
-                self._handle_xui_restart(data)
-            elif path == "/api/servers/logs":
-                self._handle_server_logs(data)
-            elif path == "/api/servers/backups":
-                self._handle_list_backups(data)
-            elif path == "/api/servers/restore":
-                self._handle_restore_backup(data)
-            elif path == "/api/servers/ru-policy":
-                self._handle_ru_policy(data)
-            elif path == "/api/servers/switch-donor":
-                self._handle_switch_donor(data)
-            elif path == "/api/servers/backup":
-                self._handle_backup(data)
-            elif path == "/api/scan":
-                self._handle_scan(data)
-            elif path == "/api/qr":
-                self._handle_qr(data)
-            elif path == "/api/qr/png":
-                self._handle_qr_png(data)
-            elif path == "/api/happ/launch":
-                self._handle_happ_launch()
-            elif path == "/api/backups/open-folder":
-                self._handle_open_backups_folder()
-            elif path == "/api/shutdown":
+            routes = {
+                "/api/servers": lambda: self._handle_save_server(data),
+                "/api/servers/select": lambda: self._handle_select_server(data),
+                "/api/servers/delete": lambda: self._handle_delete_server(data),
+                "/api/servers/probe-all": self._handle_probe_all,
+                "/api/servers/import": lambda: self._handle_import_server(data),
+                "/api/servers/health": lambda: self._handle_health_server(data),
+                "/api/servers/tunnel": lambda: self._handle_tunnel_server(data),
+                "/api/servers/ssh-check": lambda: self._handle_ssh_check(data),
+                "/api/servers/ssh-install": lambda: self._handle_ssh_install(data),
+                "/api/servers/client-add": lambda: self._handle_client_add(data),
+                "/api/servers/client-delete": lambda: self._handle_client_delete(data),
+                "/api/servers/client-toggle": lambda: self._handle_client_toggle(data),
+                "/api/servers/client-limits": lambda: self._handle_client_limits(data),
+                "/api/servers/reality-settings": lambda: self._handle_reality_settings(data),
+                "/api/servers/enable-sniffing": lambda: self._handle_enable_sniffing(data),
+                "/api/servers/xui-restart": lambda: self._handle_xui_restart(data),
+                "/api/servers/logs": lambda: self._handle_server_logs(data),
+                "/api/servers/backups": lambda: self._handle_list_backups(data),
+                "/api/servers/restore": lambda: self._handle_restore_backup(data),
+                "/api/servers/ru-policy": lambda: self._handle_ru_policy(data),
+                "/api/servers/switch-donor": lambda: self._handle_switch_donor(data),
+                "/api/servers/backup": lambda: self._handle_backup(data),
+                "/api/scan": lambda: self._handle_scan(data),
+                "/api/qr": lambda: self._handle_qr(data),
+                "/api/qr/png": lambda: self._handle_qr_png(data),
+                "/api/happ/launch": self._handle_happ_launch,
+                "/api/backups/open-folder": self._handle_open_backups_folder,
+            }
+            if path == "/api/shutdown":
                 self._send_json({"ok": True, "message": "Веб-сервер панели остановлен."})
                 if app.httpd:
                     threading.Thread(target=app.httpd.shutdown, daemon=True).start()
+                return
+
+            handler = routes.get(path)
+            if handler:
+                handler()
             else:
                 self._send_json({"ok": False, "error": "Неизвестный API-метод."}, HTTPStatus.NOT_FOUND)
 
@@ -389,12 +373,16 @@ def _make_handler(app: ControlCenterApp):
                 ssh_user=str(data.get("ssh_user") or (old.ssh_user if old else "root")).strip() or "root",
                 ssh_key=(str(data.get("ssh_key")).strip() if data.get("ssh_key") is not None else (old.ssh_key if old else None)) or None,
                 panel_local_port=_int_val("panel_local_port", old.panel_local_port if old else DEFAULT_PANEL_LOCAL_PORT),
-                panel_path=_normalize_panel_path(str(data.get("panel_path") if "panel_path" in data else (old.panel_path if old else DEFAULT_PANEL_PATH))),
+                panel_path=normalize_panel_path(str(data.get("panel_path") if "panel_path" in data else (old.panel_path if old else DEFAULT_PANEL_PATH))),
                 panel_username=str(data.get("panel_username") if "panel_username" in data else (old.panel_username if old else "")).strip(),
                 panel_password=str(data.get("panel_password") if "panel_password" in data else (old.panel_password if old else "")).strip(),
                 active_donor=str(data.get("active_donor") or (old.active_donor if old else DEFAULT_ACTIVE_DONOR)).strip() or DEFAULT_ACTIVE_DONOR,
                 ru_policy=str(data.get("ru_policy") or (old.ru_policy if old else "unknown")).strip() or "unknown",
             )
+            if old and (old.vps_ip != profile.vps_ip or old.ssh_port != profile.ssh_port or old.ssh_user != profile.ssh_user or old.vps_port != profile.vps_port):
+                with app.lock:
+                    app.server_cache.pop(srv_id, None)
+
             servers, active_id = upsert_server(profile, set_active=bool(data.get("set_active", True)))
             self._send_json({
                 "ok": True,
@@ -405,7 +393,7 @@ def _make_handler(app: ControlCenterApp):
 
         def _handle_select_server(self, data: Dict[str, Any]) -> None:
             target_id = str(data.get("id") or "").strip()
-            servers, active_id = load_servers()
+            servers, _ = load_servers()
             if not any(s.id == target_id for s in servers):
                 self._send_json({"ok": False, "error": "Выбранный сервер не найден."}, HTTPStatus.NOT_FOUND)
                 return
@@ -424,6 +412,11 @@ def _make_handler(app: ControlCenterApp):
                 "servers": [asdict(s) for s in servers],
                 "active_id": active_id,
             })
+
+        def _handle_probe_all(self) -> None:
+            servers, _ = load_servers()
+            probes = vps_ops.probe_servers_tcp(servers, timeout=2.0)
+            self._send_json({"ok": True, "probes": probes})
 
         def _handle_import_server(self, data: Dict[str, Any]) -> None:
             srv = self._resolve_server(data)
@@ -461,23 +454,39 @@ def _make_handler(app: ControlCenterApp):
 
             if action == "status":
                 active = tm.is_tunnel_active()
+                owner_ip = tm.get_active_tunnel_target() if active else None
                 self._send_json({
                     "ok": True,
                     "active": active,
+                    "owner_ip": owner_ip,
                     "panel_url": panel_url,
                     "message": "Туннель активен." if active else "Туннель остановлен.",
                 })
                 return
 
             if action in ("start", "open"):
-                # Браузер сам откроет панель в соседней вкладке при получении panel_url
                 open_os_browser = bool(data.get("open_os_browser", False))
-                ok, msg = tm.start_tunnel(open_browser=open_os_browser)
+                switch_existing = bool(data.get("switch_existing", False))
+                ok, msg = tm.start_tunnel(open_browser=open_os_browser, switch_if_other=switch_existing)
                 needs_password = msg.startswith("NEEDS_PASSWORD|")
-                clean_msg = msg.split("|", 1)[1] if needs_password else msg
+                busy_other = msg.startswith("BUSY_OTHER|")
+                other_owner = None
+                if needs_password:
+                    clean_msg = msg.split("|", 1)[1]
+                elif busy_other:
+                    parts = msg.split("|", 2)
+                    other_owner = parts[1] if len(parts) > 1 else ""
+                    clean_msg = parts[2] if len(parts) > 2 else msg
+                else:
+                    clean_msg = msg
+
+                active_now = tm.is_tunnel_active()
+                owner_now = tm.get_active_tunnel_target() if active_now else None
                 self._send_json({
                     "ok": ok,
-                    "active": tm.is_tunnel_active(),
+                    "active": active_now,
+                    "owner_ip": owner_now or other_owner,
+                    "busy_other": busy_other,
                     "needs_password": needs_password,
                     "panel_url": panel_url,
                     "message": clean_msg,
@@ -486,9 +495,11 @@ def _make_handler(app: ControlCenterApp):
 
             if action == "stop":
                 ok, msg = tm.stop_tunnel()
+                active_now = tm.is_tunnel_active()
                 self._send_json({
                     "ok": ok,
-                    "active": tm.is_tunnel_active(),
+                    "active": active_now,
+                    "owner_ip": tm.get_active_tunnel_target() if active_now else None,
                     "panel_url": panel_url,
                     "message": msg,
                 })
@@ -513,16 +524,14 @@ def _make_handler(app: ControlCenterApp):
             if not srv:
                 return
             raw_name = str(data.get("email") or data.get("name") or "").strip()
-            res = vps_ops.add_client_on_server(srv, raw_name)
-            self._send_json(res)
+            self._send_json(vps_ops.add_client_on_server(srv, raw_name))
 
         def _handle_client_delete(self, data: Dict[str, Any]) -> None:
             srv = self._resolve_server(data)
             if not srv:
                 return
             email = str(data.get("email") or "").strip()
-            res = vps_ops.remove_client_on_server(srv, email)
-            self._send_json(res)
+            self._send_json(vps_ops.remove_client_on_server(srv, email))
 
         def _handle_client_toggle(self, data: Dict[str, Any]) -> None:
             srv = self._resolve_server(data)
@@ -560,6 +569,17 @@ def _make_handler(app: ControlCenterApp):
                         app.server_cache[srv.id]["inbound"]["sid"] = res["sid"]
             self._send_json(res)
 
+        def _handle_enable_sniffing(self, data: Dict[str, Any]) -> None:
+            srv = self._resolve_server(data)
+            if not srv:
+                return
+            res = vps_ops.enable_inbound_sniffing_on_server(srv)
+            if res.get("ok"):
+                with app.lock:
+                    if srv.id in app.server_cache:
+                        app.server_cache[srv.id]["sniffing"] = res["sniffing"]
+            self._send_json(res)
+
         def _handle_xui_restart(self, data: Dict[str, Any]) -> None:
             srv = self._resolve_server(data)
             if not srv:
@@ -570,7 +590,11 @@ def _make_handler(app: ControlCenterApp):
             srv = self._resolve_server(data)
             if not srv:
                 return
-            lines = int(data.get("lines", 80) or 80)
+            try:
+                lines = int(data.get("lines", 80) or 80)
+            except (TypeError, ValueError):
+                self._send_json({"ok": False, "error": "Некорректное количество строк логов."}, HTTPStatus.BAD_REQUEST)
+                return
             self._send_json(vps_ops.fetch_server_logs(srv, lines=lines))
 
         def _handle_list_backups(self, data: Dict[str, Any]) -> None:
@@ -596,6 +620,8 @@ def _make_handler(app: ControlCenterApp):
                 with app.lock:
                     if srv.id in app.server_cache:
                         app.server_cache[srv.id]["ru_policy"] = res["ru_policy"]
+                        if "domain_strategy" in res:
+                            app.server_cache[srv.id]["domain_strategy"] = res["domain_strategy"]
             self._send_json(res)
 
         def _handle_switch_donor(self, data: Dict[str, Any]) -> None:
@@ -661,8 +687,7 @@ def _make_handler(app: ControlCenterApp):
             if not text:
                 self._send_json({"ok": False, "error": "Нет текста для PNG QR-кода."}, HTTPStatus.BAD_REQUEST)
                 return
-            png_bytes = vps_ops.make_qr_png_bytes(text)
-            self._send_bytes(HTTPStatus.OK, png_bytes, "image/png")
+            self._send_bytes(HTTPStatus.OK, vps_ops.make_qr_png_bytes(text), "image/png")
 
         def _handle_happ_launch(self) -> None:
             link, _ = generate_happ_turbo_link()

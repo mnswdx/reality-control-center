@@ -25,6 +25,7 @@ import control_center.routing as rt_mod
 import control_center.scanner as sc_mod
 import control_center.sentinel as sent_mod
 import control_center.switcher as sw_mod
+import control_center.tunnel as tun_mod
 import control_center.vps_ops as vps_ops
 import control_center.web_server as web_srv
 
@@ -111,20 +112,43 @@ with tempfile.TemporaryDirectory() as td:
             )
             assert direct_open(req_png, timeout=3).read().startswith(b"\x89PNG")
 
-            # Бэкап и защита от path traversal
+            # Бэкап и защита от path traversal / недопустимых расширений
             bkp_sub = srv_app.backups_dir / "203_0_113_20_20261127"
             bkp_sub.mkdir(parents=True, exist_ok=True)
             (bkp_sub / "x-ui.db").write_bytes(b"SQLITE_FAKE")
+            (bkp_sub / "evil.sh").write_text("#!/bin/sh\necho bad\n", encoding="utf-8")
             try:
                 direct_open(f"{base}/api/backup/download?token={srv_app.token}&path=../config.local.json", timeout=3)
                 raise AssertionError("Ожидался 403 при path traversal")
             except urllib.error.HTTPError as e:
                 assert e.code == 403
+            try:
+                direct_open(f"{base}/api/backup/download?token={srv_app.token}&path=203_0_113_20_20261127/evil.sh", timeout=3)
+                raise AssertionError("Ожидался 403 для расширения .sh")
+            except urllib.error.HTTPError as e:
+                assert e.code == 403
+            assert direct_open(f"{base}/api/backup/download?token={srv_app.token}&path=203_0_113_20_20261127/x-ui.db", timeout=3).read() == b"SQLITE_FAKE"
 
-            # Импорт + toggle + limits + reality-settings + logs с моками
+            # Проверка двойного слэша URL туннеля и невалидного lines у /api/servers/logs
+            assert tun_mod.TunnelManager(vps_ip="203.0.113.20", panel_port=5541, panel_path="/").get_panel_url() == "http://127.0.0.1:5541/"
+            try:
+                req_bad_logs = urllib.request.Request(
+                    f"{base}/api/servers/logs",
+                    data=json.dumps({"id": srv2_id, "lines": "abc"}).encode("utf-8"),
+                    headers={"X-Radar-Token": srv_app.token, "Content-Type": "application/json"},
+                    method="POST",
+                )
+                direct_open(req_bad_logs, timeout=3)
+                raise AssertionError("Ожидался 400 при lines='abc'")
+            except urllib.error.HTTPError as e:
+                assert e.code == 400
+
+            # Импорт + toggle + limits + reality-settings + sniffing + probe-all с моками
             fake_imp = {
                 "creds": {"panel_local_port": 5542, "panel_path": "/forge-1234/", "panel_username": "u", "panel_password": "p"},
                 "panel_port": 5542, "panel_path": "/forge-1234/", "ru_policy": "block",
+                "domain_strategy": "IPIfNonMatch",
+                "sniffing": {"enabled": False, "destOverride": []},
                 "inbound": {"id": 1, "remark": "Node2", "port": 443, "enable": True, "sni": "www.uva.nl", "pbk": "PK", "sid": "1234", "fp": "chrome"},
                 "clients": [{"id": "u1", "email": "alice", "subId": "s1", "enable": True, "up": 1, "down": 2, "limitIp": 0, "totalGB": 0, "expiryTime": 0, "vless": "vless://u1@SERVER_IP:443#a"}],
                 "telemetry": {"cpu_pct": 12.5, "ram_pct": 40.0, "disk_pct": 15.0, "xui_active": True, "xray_active": True, "active_conns": 3},
@@ -147,6 +171,72 @@ with tempfile.TemporaryDirectory() as td:
                     method="POST",
                 )
                 assert json.loads(direct_open(req_rs, timeout=3).read().decode("utf-8"))["fp"] == "safari"
+
+            # Включение sniffing через API и обновление server_cache
+            with mock.patch("control_center.vps_ops.run_ssh_python", return_value={"ok": True, "needs_key": False, "stdout": json.dumps({"ok": True, "sniffing": {"enabled": True, "destOverride": ["http", "tls", "quic", "fakedns"]}})}):
+                req_sn = urllib.request.Request(
+                    f"{base}/api/servers/enable-sniffing",
+                    data=json.dumps({"id": srv2_id}).encode("utf-8"),
+                    headers={"X-Radar-Token": srv_app.token, "Content-Type": "application/json"},
+                    method="POST",
+                )
+                sn_res = json.loads(direct_open(req_sn, timeout=3).read().decode("utf-8"))
+                assert sn_res["ok"] and sn_res["sniffing"]["enabled"] is True
+                assert srv_app.server_cache[srv2_id]["sniffing"]["enabled"] is True
+
+            # Массовый пинг probe-all (с селективным моком сокета: localhost идёт реально)
+            import socket as _sock_mod
+            _orig_create_conn = _sock_mod.create_connection
+
+            class _DummySock:
+                def __enter__(self): return self
+                def __exit__(self, *a): return False
+                def close(self): pass
+
+            def _selective_conn(addr, *a, **kw):
+                if addr[0] == "127.0.0.1":
+                    return _orig_create_conn(addr, *a, **kw)
+                return _DummySock()
+
+            with mock.patch("socket.create_connection", side_effect=_selective_conn):
+                req_pr = urllib.request.Request(
+                    f"{base}/api/servers/probe-all",
+                    data=b"{}",
+                    headers={"X-Radar-Token": srv_app.token, "Content-Type": "application/json"},
+                    method="POST",
+                )
+                pr_res = json.loads(direct_open(req_pr, timeout=3).read().decode("utf-8"))
+                assert pr_res["ok"] and pr_res["probes"][srv2_id]["ok"] is True and pr_res["probes"][srv2_id]["rtt_ms"] >= 0
+
+            # Изменение IP сервера должно автоматически сбрасывать server_cache
+            req_upd = urllib.request.Request(
+                f"{base}/api/servers",
+                data=json.dumps({"id": srv2_id, "name": "Node 2 Updated", "vps_ip": "203.0.113.21", "panel_local_port": 5542, "panel_path": "/forge-1234/"}).encode("utf-8"),
+                headers={"X-Radar-Token": srv_app.token, "Content-Type": "application/json"},
+                method="POST",
+            )
+            upd_res = json.loads(direct_open(req_upd, timeout=3).read().decode("utf-8"))
+            assert upd_res["ok"] and srv2_id not in srv_app.server_cache
+
+            # Зачистка пустой папки бэкапа при ошибке SCP + проверка блокировки редиректа 301 + остановка x-ui в apply_donor_on_server
+            fail_bkp_root = Path(td) / "fail_backups"
+            with mock.patch("subprocess.run", return_value=subprocess.CompletedProcess(["scp"], 1, stdout="", stderr="Connection refused")):
+                b_fail = vps_ops.backup_server_db(cfg_mod.ServerProfile(id="t-bkp", name="TBkp", vps_ip="203.0.113.22"), fail_bkp_root)
+                assert not b_fail["ok"] and (not fail_bkp_root.exists() or list(fail_bkp_root.iterdir()) == [])
+
+            res_301 = sc_mod.DonorScanResult(
+                domain="redirect.example", supports_tls13=True, tls_version="TLSv1.3",
+                supports_h2=True, alpn_selected="h2", is_cdn=False, http_status=301, total_rtt_ms=25.0,
+            )
+            with mock.patch("control_center.scanner.RealityScanner.check_single_domain", return_value=res_301):
+                sw_fail = vps_ops.switch_donor_for_server(cfg_mod.ServerProfile(id="t-sw", name="TSw", vps_ip="203.0.113.22"), "redirect.example", force=False)
+                assert not sw_fail["ok"] and "301" in sw_fail["error"]
+
+            with mock.patch("subprocess.run", return_value=subprocess.CompletedProcess(["ssh"], 0, stdout="OK|UUID|PK|SID|xtls-rprx-vision|443|Reality|user|safari\n", stderr="")) as m_ssh:
+                ok_sw, _, creds_sw = sw_mod.apply_donor_on_server(cfg_mod.RadarConfig(vps_ip="203.0.113.22"), "www.uva.nl")
+                assert ok_sw and creds_sw["publicKey"] == "PK" and creds_sw["fingerprint"] == "safari"
+                sent_script = m_ssh.call_args[0][0][-1]
+                assert "systemctl" in sent_script and "stop" in sent_script and "x25519" in sent_script
 
             # Shutdown
             req_sd = urllib.request.Request(
