@@ -116,7 +116,7 @@ class TunnelManager:
                     "Get-CimInstance Win32_Process -Filter \"Name='ssh.exe'\" | "
                     "ForEach-Object { \"$($_.ProcessId)|$($_.CommandLine)\" }"
                 )
-                res = subprocess.run(["powershell", "-NoProfile", "-Command", ps_cmd], capture_output=True, text=True, timeout=4)
+                res = subprocess.run(["powershell", "-NoProfile", "-Command", ps_cmd], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=4)
                 if res.returncode != 0:
                     return False, []
                 for line in (res.stdout or "").splitlines():
@@ -126,7 +126,7 @@ class TunnelManager:
                     if pid_s.strip().isdigit() and pattern.search(cmdline):
                         matches.append((int(pid_s.strip()), cmdline.strip()))
             else:
-                res = subprocess.run(["pgrep", "-af", f"{self.panel_port}:127.0.0.1:{self.panel_port}"], capture_output=True, text=True, timeout=4)
+                res = subprocess.run(["pgrep", "-af", f"{self.panel_port}:127.0.0.1:{self.panel_port}"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=4)
                 if res.returncode not in (0, 1):
                     return False, []
                 for line in (res.stdout or "").splitlines():
@@ -268,6 +268,8 @@ class TunnelManager:
                     ["powershell", "-NoProfile", "-Command", f"Stop-Process -Id {pid_list} -Force"],
                     capture_output=True,
                     text=True,
+                    encoding="utf-8",
+                    errors="replace",
                     timeout=5,
                 )
                 time.sleep(0.5)

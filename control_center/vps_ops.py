@@ -279,7 +279,7 @@ def run_ssh_python(
     cmd = _ssh_base_args(profile, batch=True) + [remote_cmd]
 
     try:
-        res = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        res = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
     except subprocess.TimeoutExpired:
         return {"ok": False, "needs_key": False, "error": "Таймаут SSH-соединения с сервером."}
     except Exception as e:
@@ -1260,6 +1260,8 @@ else:
             scp_cmd + [_scp_remote_target(user, host, remote_db_path), db_target],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=30,
         )
     except Exception as e:
@@ -1273,6 +1275,8 @@ else:
                     _ssh_base_args(profile, batch=True, timeout_sec=5) + [f"rm -f {clean_tmp}"],
                     capture_output=True,
                     text=True,
+                    encoding="utf-8",
+                    errors="replace",
                     timeout=10,
                 )
             except Exception:
@@ -1293,6 +1297,8 @@ else:
             scp_cmd + [_scp_remote_target(user, host, "/root/reality-forge-credentials.txt"), str(dest_dir / "reality-forge-credentials.txt")],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=15,
         )
     except Exception:
@@ -1358,6 +1364,8 @@ def restore_server_db(profile: ServerProfile, backup_folder: str, backups_root: 
         scp_cmd + [str(db_file), _scp_remote_target(user, host, remote_tmp)],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=35,
     )
     if res_up.returncode != 0:

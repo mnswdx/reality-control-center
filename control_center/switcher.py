@@ -158,7 +158,7 @@ EOF"""
     ssh_cmd.extend(["--", f"{ssh_user}@{vps_ip}", remote_python_script])
 
     try:
-        res = subprocess.run(ssh_cmd, capture_output=True, text=True, timeout=45)
+        res = subprocess.run(ssh_cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=45)
     except subprocess.TimeoutExpired:
         return False, "Таймаут подключения по SSH к серверу.", {}
     except Exception as e:

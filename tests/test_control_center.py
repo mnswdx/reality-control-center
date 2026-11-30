@@ -251,12 +251,21 @@ class TestTunnelSwitcherAndVpsOps(unittest.TestCase):
         self.assertEqual(creds["remark"], "NL | Fast | Node")
         self.assertEqual(creds["fingerprint"], "safari")
         ssh_cmd = m_ssh.call_args[0][0]
+        self.assertEqual(m_ssh.call_args.kwargs.get("encoding"), "utf-8")
         self.assertIn("BatchMode=yes", ssh_cmd)
         self.assertIn("--", ssh_cmd)
         sent_script = ssh_cmd[-1]
         self.assertIn("systemctl", sent_script)
         self.assertIn("xray-*", sent_script)
         self.assertIn("realitySettings", sent_script)
+
+        # Проверка, что run_ssh_python явно декодирует вывод в UTF-8 (кириллица вроде '2д 23ч 8м')
+        srv_utf = cfg_mod.ServerProfile(id="u1", name="U1", vps_ip="203.0.113.22")
+        with mock.patch("control_center.vps_ops.subprocess.run", return_value=subprocess.CompletedProcess(["ssh"], 0, stdout='{"uptime_str": "2д 23ч 8м"}', stderr="")) as m_run:
+            res_utf = vps_ops.run_ssh_python(srv_utf, "print('ok')")
+        self.assertTrue(res_utf["ok"])
+        self.assertEqual(m_run.call_args.kwargs.get("encoding"), "utf-8")
+        self.assertIn("2д 23ч 8м", res_utf["stdout"])
 
     def test_ensure_local_ssh_key_recovers_missing_pub_and_safe_install(self) -> None:
         with tempfile.TemporaryDirectory() as td_ssh:
