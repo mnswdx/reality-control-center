@@ -964,6 +964,36 @@ else:
     )
 
 
+def reset_client_traffic_on_server(profile: ServerProfile, email: str) -> Dict[str, Any]:
+    """Обнуляет счётчики трафика (up/down) клиента в таблице client_traffics."""
+    target = (email or "").strip()
+    if not target:
+        return {"ok": False, "error": "Не указан идентификатор клиента"}
+
+    mutation = r"""
+target_id = sys.argv[1]
+clients = settings.get("clients") or []
+found_email = None
+found = False
+for c in clients:
+    if match_client(c, target_id):
+        found_email = str(c.get("email") or "")
+        found = True
+        break
+if not found:
+    emit({"ok": False, "error": f"Клиент '{target_id}' не найден"})
+else:
+    if found_email and cur.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='client_traffics'").fetchone():
+        cur.execute(
+            "UPDATE client_traffics SET up = 0, down = 0 WHERE inbound_id = ? AND email = ?",
+            (inbound_id, found_email),
+        )
+    conn.commit()
+    emit({"ok": True, "email": found_email or target_id, "up": 0, "down": 0})
+"""
+    return _run_xui_inbound_mutation(profile, mutation, args=[target], timeout=25)
+
+
 def update_reality_settings_on_server(
     profile: ServerProfile,
     fingerprint: Optional[str] = None,

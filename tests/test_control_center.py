@@ -56,7 +56,7 @@ class TestStaticAndVersions(unittest.TestCase):
             ast.parse(pf.read_text(encoding="utf-8"), filename=str(pf))
 
     def test_version_consistency(self) -> None:
-        self.assertEqual(control_center.__version__, "1.5.4")
+        self.assertEqual(control_center.__version__, "1.5.5")
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
         self.assertIn(f"v{control_center.__version__}", readme)
         html_raw = (ROOT / "control_center" / "static" / "index.html").read_text(encoding="utf-8")
@@ -496,14 +496,14 @@ class TestHttpServerSecurityAndApi(unittest.TestCase):
                     )
                     _expect_http(req_inf, 400)
 
-                    # 9. Импорт + Sniffing + probe-all + автосброс кэша при смене IP + shutdown
+                    # 9. Импорт + Sniffing + сброс трафика + probe-all + автосброс кэша при смене IP + shutdown
                     fake_imp = {
                         "creds": {"panel_local_port": 5541, "panel_path": "/p1/"},
                         "ru_policy": "block",
                         "domain_strategy": "AsIs",
                         "sniffing": {"enabled": False, "destOverride": []},
                         "inbound": {"id": 1, "remark": "N1", "port": 443, "enable": True, "sni": "www.uva.nl", "pbk": "PK", "sid": "12", "fp": "chrome"},
-                        "clients": [{"id": "u1", "email": "alice", "enable": True, "up": 0, "down": 0, "limitIp": 0, "totalGB": 0, "expiryTime": 0, "flow": "xtls-rprx-vision"}],
+                        "clients": [{"id": "u1", "email": "alice", "enable": True, "up": 500, "down": 1200, "limitIp": 0, "totalGB": 0, "expiryTime": 0, "flow": "xtls-rprx-vision"}],
                         "telemetry": {"cpu_pct": 5.0},
                     }
                     with mock.patch("control_center.vps_ops.run_ssh_python", return_value={"ok": True, "needs_key": False, "stdout": json.dumps(fake_imp)}):
@@ -524,6 +524,28 @@ class TestHttpServerSecurityAndApi(unittest.TestCase):
                         )
                         sn_res = json.loads(_read_http(direct_open, req_sn).decode("utf-8"))
                     self.assertTrue(sn_res["ok"] and srv_app.server_cache["srv-1"]["sniffing"]["enabled"])
+
+                    # Сброс счётчика трафика клиента обновляет server_cache
+                    with mock.patch("control_center.vps_ops.reset_client_traffic_on_server", return_value={"ok": True, "email": "alice", "up": 0, "down": 0}) as m_rst:
+                        req_rst = urllib.request.Request(
+                            f"{base}/api/servers/client-reset-traffic",
+                            data=json.dumps({"id": "srv-1", "email": "alice"}).encode("utf-8"),
+                            headers={"X-Radar-Token": srv_app.token, "Content-Type": "application/json"},
+                            method="POST",
+                        )
+                        rst_res = json.loads(_read_http(direct_open, req_rst).decode("utf-8"))
+                    self.assertTrue(rst_res["ok"])
+                    m_rst.assert_called_once()
+                    self.assertEqual(srv_app.server_cache["srv-1"]["clients"][0]["up"], 0)
+                    self.assertEqual(srv_app.server_cache["srv-1"]["clients"][0]["down"], 0)
+
+                    req_rst_bad = urllib.request.Request(
+                        f"{base}/api/servers/client-reset-traffic",
+                        data=json.dumps({"id": "srv-1", "email": ""}).encode("utf-8"),
+                        headers={"X-Radar-Token": srv_app.token, "Content-Type": "application/json"},
+                        method="POST",
+                    )
+                    _expect_http(req_rst_bad, 400)
 
                     req_upd = urllib.request.Request(
                         f"{base}/api/servers",
@@ -748,8 +770,15 @@ finally:
                 with mock.patch("control_center.vps_ops._run_vps_json", side_effect=_fake_vps_json):
                     tog_uuid = vps_ops.toggle_client_on_server(srv, "uuid-no-email-2", False)
                     lim_uuid = vps_ops.update_client_limits_on_server(srv, "uuid-no-email-2", total_gb=2.5, days_valid=10, limit_ip=3)
+                    rst_ex = vps_ops.reset_client_traffic_on_server(srv, "existing1")
+                    rst_miss = vps_ops.reset_client_traffic_on_server(srv, "nonexistent-client")
                     rem_uuid = vps_ops.remove_client_on_server(srv, "uuid-no-email-2")
-                self.assertTrue(tog_uuid["ok"] and lim_uuid["ok"] and rem_uuid["ok"])
+                self.assertTrue(tog_uuid["ok"] and lim_uuid["ok"] and rst_ex["ok"] and rem_uuid["ok"])
+                self.assertFalse(rst_miss["ok"])
+                ex_tr = chk_conn.execute(
+                    "SELECT up, down FROM client_traffics WHERE inbound_id=2 AND email='existing1'"
+                ).fetchone()
+                self.assertEqual(ex_tr, (0, 0))
             finally:
                 chk_conn.close()
 
@@ -1098,6 +1127,18 @@ finally:
         self.assertIn("sentinelVpnPort", html_raw)
         self.assertIn("resetActiveServerUiState", html_raw)
         self.assertIn("panel_password_hashed", html_raw)
+        for marker in (
+            "btnSetPanelPass",
+            "btnToggleModalPass",
+            "btnFixDomainStrategy",
+            "btnCopyLogs",
+            "btnResetClientTraffic",
+            "telUpdatedBadge",
+            "btn-current-policy",
+            "quota-bar-fill",
+            "rcc_active_tab",
+        ):
+            self.assertIn(marker, html_raw)
 
         vps_src = (ROOT / "control_center" / "vps_ops.py").read_text(encoding="utf-8")
         self.assertIn("Start-Sleep -Seconds 2", vps_src)

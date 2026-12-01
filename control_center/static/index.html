@@ -485,6 +485,27 @@
       font-family: inherit;
     }
     .toggle-pill:hover { filter: brightness(1.15); }
+    th.sortable { cursor: pointer; user-select: none; white-space: nowrap; }
+    th.sortable:hover { color: var(--text); }
+    .sort-ind { font-size: 10px; opacity: 0.75; margin-left: 4px; }
+    .quota-bar-track {
+      width: 100%;
+      max-width: 150px;
+      height: 4px;
+      border-radius: 999px;
+      background: rgba(148, 163, 184, 0.18);
+      overflow: hidden;
+      margin-top: 5px;
+    }
+    .quota-bar-fill {
+      height: 100%;
+      border-radius: 999px;
+      background: var(--green);
+      transition: width 0.25s ease;
+    }
+    .quota-bar-fill.warn { background: var(--amber); }
+    .quota-bar-fill.bad { background: var(--red); }
+    .btn.btn-current-policy { opacity: 0.65; cursor: default; border-style: dashed; }
 
     /* QR */
     .qr-box {
@@ -727,6 +748,7 @@
               <div class="card-header">
                 <h3 class="card-title">Ресурсы и службы VPS</h3>
                 <div class="row">
+                  <span class="badge badge-neutral" id="telUpdatedBadge" style="display:none"></span>
                   <label style="display:flex; align-items:center; gap:5px; font-size:12px; color:var(--text-muted); cursor:pointer">
                     <input type="checkbox" id="chkAutoTel"> Авто (15с)
                   </label>
@@ -796,6 +818,7 @@
                     <span id="credPass">••••••••</span>
                     <button class="btn btn-sm" id="btnTogglePass">Показать</button>
                     <button class="btn btn-sm" id="btnCopyPass">Копировать</button>
+                    <button class="btn btn-sm btn-primary" id="btnSetPanelPass" style="display:none">Задать пароль</button>
                   </span>
                 </div>
               </div>
@@ -819,6 +842,7 @@
               <div class="row" style="margin-bottom:10px">
                 <span class="badge badge-neutral" id="sniffingBadge">Sniffing: —</span>
                 <button class="btn btn-sm" id="btnEnableSniffing">Включить Sniffing на VPS</button>
+                <button class="btn btn-sm btn-warning" id="btnFixDomainStrategy" style="display:none" title="Переключить domainStrategy на IPIfNonMatch для фильтрации доменов за CDN">Включить IPIfNonMatch</button>
               </div>
               <div class="row" style="margin-bottom:12px">
                 <button class="btn btn-success" id="btnBlockRu">Блокировать РФ на VPS</button>
@@ -858,10 +882,10 @@
                 <table>
                   <thead>
                     <tr>
-                      <th>Клиент</th>
-                      <th>Статус</th>
-                      <th>Трафик (↓ / ↑)</th>
-                      <th>Лимит и Срок</th>
+                      <th class="sortable" data-sort="email">Клиент<span class="sort-ind"></span></th>
+                      <th class="sortable" data-sort="enable">Статус<span class="sort-ind"></span></th>
+                      <th class="sortable" data-sort="traffic">Трафик (↓ / ↑)<span class="sort-ind"></span></th>
+                      <th class="sortable" data-sort="expiry">Лимит и Срок<span class="sort-ind"></span></th>
                       <th>Действия</th>
                     </tr>
                   </thead>
@@ -1064,6 +1088,7 @@
                   <option value="100" selected>100 строк</option>
                   <option value="200">200 строк</option>
                 </select>
+                <button class="btn btn-sm" id="btnCopyLogs">Копировать</button>
                 <button class="btn btn-primary" id="btnLoadLogs">Загрузить логи</button>
               </div>
             </div>
@@ -1121,7 +1146,10 @@
         </div>
         <div class="form-field">
           <label>Пароль панели 3x-ui (опц.)</label>
-          <input class="input" id="fPanelPass" placeholder="Подтянется при импорте">
+          <div class="row" style="gap:6px; flex-wrap:nowrap">
+            <input class="input" id="fPanelPass" type="password" autocomplete="new-password" placeholder="Подтянется при импорте" style="flex:1; min-width:0">
+            <button type="button" class="btn btn-sm" id="btnToggleModalPass" title="Показать/скрыть пароль">Показать</button>
+          </div>
         </div>
         <div class="form-field full">
           <label>Активный SNI-домен</label>
@@ -1202,6 +1230,7 @@
           </label>
         </div>
         <div class="form-field full row modal-footer" style="justify-content:flex-end">
+          <button type="button" class="btn btn-warning" id="btnResetClientTraffic" style="margin-right:auto">Сбросить трафик</button>
           <button type="button" class="btn" id="btnCancelLimitsModal">Отмена</button>
           <button type="submit" class="btn btn-primary">Сохранить лимиты на VPS</button>
         </div>
@@ -1229,6 +1258,8 @@
       probeMap: {},
       selectedClientEmail: "",
       showPass: false,
+      clientSort: { key: "", dir: "asc" },
+      telUpdatedMap: {},
       lastScanResults: [],
       sshOkMap: {},
       rawLogsText: "",
@@ -1421,7 +1452,10 @@
       const expMs = Number(c.expiryTime || 0);
       const ipLim = Number(c.limitIp || 0);
       const parts = [];
-      if (limBytes > 0) parts.push(`${(limBytes / (1024 ** 3)).toFixed(1)} GB`);
+      if (limBytes > 0) {
+        const gbVal = limBytes / (1024 ** 3);
+        parts.push(gbVal >= 0.1 ? `${Number(gbVal.toFixed(2))} GB` : `${Math.round(limBytes / (1024 ** 2))} MB`);
+      }
       if (expMs > 0) {
         const daysLeft = Math.ceil((expMs - Date.now()) / 86400000);
         parts.push(daysLeft > 0 ? `${daysLeft} дн.` : "Истёк");
@@ -1503,12 +1537,25 @@
 
     function renderTelemetry(cached) {
       const tel = cached && cached.telemetry;
+      const srv = getActiveServer();
+      const updBadge = $("telUpdatedBadge");
+      const updTs = srv ? appState.telUpdatedMap[srv.id] : "";
       if (!tel || typeof tel !== "object" || Object.keys(tel).length === 0) {
         setMeter("telCpuBar", "telCpuVal", 0, "—");
         setMeter("telRamBar", "telRamVal", 0, "—");
         setMeter("telDiskBar", "telDiskVal", 0, "—");
         $("telBadges").innerHTML = `<span class="badge badge-neutral">Аптайм: —</span><span class="badge badge-neutral">Обновите с VPS</span>`;
+        if (updBadge) updBadge.style.display = "none";
         return;
+      }
+
+      if (updBadge) {
+        if (updTs) {
+          updBadge.textContent = `Обновлено ${updTs}`;
+          updBadge.style.display = "inline-flex";
+        } else {
+          updBadge.style.display = "none";
+        }
       }
 
       const coresTxt = tel.cpu_cores ? ` (${tel.cpu_cores} ядр.)` : "";
@@ -1681,6 +1728,7 @@
       $("credUrl").textContent = appState.panelUrl || `http://127.0.0.1:${srv.panel_local_port}${srv.panel_path}`;
       $("credUser").textContent = srv.panel_username
         || (cached ? "— (не найден в x-ui.db — задайте в «Изменить»)" : "— (нажмите Обновить с VPS)");
+      $("btnCopyUser").style.display = srv.panel_username ? "inline-flex" : "none";
       if (!srv.panel_password) {
         if (cached && cached.panel_password_hashed) {
           $("credPass").textContent = "Захеширован в x-ui.db — задайте вручную в «Изменить»";
@@ -1690,25 +1738,49 @@
           $("credPass").textContent = "—";
         }
         $("btnTogglePass").style.display = "none";
+        $("btnCopyPass").style.display = "none";
+        $("btnSetPanelPass").style.display = cached ? "inline-flex" : "none";
       } else {
         $("btnTogglePass").style.display = "inline-flex";
+        $("btnCopyPass").style.display = "inline-flex";
+        $("btnSetPanelPass").style.display = "none";
         $("credPass").textContent = appState.showPass ? srv.panel_password : "••••••••••••";
         $("btnTogglePass").textContent = appState.showPass ? "Скрыть" : "Показать";
       }
 
       $("kpiDonor").textContent = srv.active_donor || "—";
+      const btnBlockRu = $("btnBlockRu");
+      const btnAllowRu = $("btnAllowRu");
       if (srv.ru_policy === "block") {
         $("kpiRuSub").textContent = "Политика РФ: блокируется на VPS";
         $("ruPolicyBadge").className = "badge badge-ok";
         $("ruPolicyBadge").textContent = "block russia ВКЛЮЧЁН";
+        btnBlockRu.textContent = "✓ Блокировка РФ включена";
+        btnBlockRu.disabled = true;
+        btnBlockRu.classList.add("btn-current-policy");
+        btnAllowRu.textContent = "Разрешить РФ на VPS";
+        btnAllowRu.disabled = false;
+        btnAllowRu.classList.remove("btn-current-policy");
       } else if (srv.ru_policy === "allow") {
         $("kpiRuSub").textContent = "Политика РФ: разрешена на VPS";
         $("ruPolicyBadge").className = "badge badge-warn";
         $("ruPolicyBadge").textContent = "block russia ОТКЛЮЧЁН";
+        btnBlockRu.textContent = "Блокировать РФ на VPS";
+        btnBlockRu.disabled = false;
+        btnBlockRu.classList.remove("btn-current-policy");
+        btnAllowRu.textContent = "✓ Трафик РФ разрешён";
+        btnAllowRu.disabled = true;
+        btnAllowRu.classList.add("btn-current-policy");
       } else {
         $("kpiRuSub").textContent = "Нажмите «Обновить с VPS» для проверки";
         $("ruPolicyBadge").className = "badge badge-neutral";
         $("ruPolicyBadge").textContent = "Статус неизвестен";
+        btnBlockRu.textContent = "Блокировать РФ на VPS";
+        btnBlockRu.disabled = false;
+        btnBlockRu.classList.remove("btn-current-policy");
+        btnAllowRu.textContent = "Разрешить РФ на VPS";
+        btnAllowRu.disabled = false;
+        btnAllowRu.classList.remove("btn-current-policy");
       }
 
       if (!$("targetDonorInput").value) {
@@ -1718,15 +1790,22 @@
       const sn = cached && cached.sniffing;
       const dStrat = (cached && cached.domain_strategy) || "";
       if (sn && typeof sn.enabled === "boolean") {
-        $("sniffingBadge").className = `badge ${sn.enabled ? "badge-ok" : "badge-warn"}`;
+        const needsStrategyFix = Boolean(sn.enabled && dStrat === "AsIs" && srv.ru_policy === "block");
+        $("sniffingBadge").className = `badge ${(!sn.enabled || needsStrategyFix) ? "badge-warn" : "badge-ok"}`;
         $("sniffingBadge").textContent = sn.enabled
           ? `Sniffing: ВКЛ${dStrat ? ` · ${dStrat}` : ""}`
           : `Sniffing: ВЫКЛ${dStrat ? ` · ${dStrat}` : ""}`;
+        $("sniffingBadge").title = needsStrategyFix
+          ? "Рекомендуется IPIfNonMatch для фильтрации доменов за CDN"
+          : "";
         $("btnEnableSniffing").style.display = sn.enabled ? "none" : "inline-flex";
+        $("btnFixDomainStrategy").style.display = needsStrategyFix ? "inline-flex" : "none";
       } else {
         $("sniffingBadge").className = "badge badge-neutral";
         $("sniffingBadge").textContent = "Sniffing: не проверено";
+        $("sniffingBadge").title = "";
         $("btnEnableSniffing").style.display = "inline-flex";
+        $("btnFixDomainStrategy").style.display = "none";
       }
 
       renderHealthReport(appState.healthCache[srv.id] || null);
@@ -1745,6 +1824,61 @@
       return c.id ? `UUID:${String(c.id).slice(0, 8)}` : "client";
     }
 
+    function getClientExpirySortValue(c) {
+      const expMs = Number((c && c.expiryTime) || 0);
+      if (expMs > 0) return expMs;
+      if (expMs < 0) return 9e15 + Math.abs(expMs);
+      return 9.9e15;
+    }
+
+    function getSortedClients(clients) {
+      const { key, dir } = appState.clientSort || {};
+      if (!key) return clients;
+      const mult = dir === "desc" ? -1 : 1;
+      return [...clients].sort((a, b) => {
+        let cmp = 0;
+        if (key === "email") {
+          cmp = getClientLabel(a).toLowerCase().localeCompare(getClientLabel(b).toLowerCase());
+        } else if (key === "enable") {
+          cmp = Number(Boolean(a.enable)) - Number(Boolean(b.enable));
+        } else if (key === "traffic") {
+          const ta = Number(a.down || 0) + Number(a.up || 0);
+          const tb = Number(b.down || 0) + Number(b.up || 0);
+          cmp = ta - tb;
+        } else if (key === "expiry") {
+          cmp = getClientExpirySortValue(a) - getClientExpirySortValue(b);
+        }
+        return cmp !== 0 ? cmp * mult : getClientLabel(a).toLowerCase().localeCompare(getClientLabel(b).toLowerCase());
+      });
+    }
+
+    function renderClientQuotaHtml(c) {
+      const limBytes = Number(c.totalGB || 0);
+      const expMs = Number(c.expiryTime || 0);
+      const ipLim = Number(c.limitIp || 0);
+      const parts = [];
+      if (limBytes > 0) {
+        const gbVal = limBytes / (1024 ** 3);
+        const qTxt = gbVal >= 0.1 ? `${Number(gbVal.toFixed(2))} GB` : `${Math.round(limBytes / (1024 ** 2))} MB`;
+        parts.push(escapeHtml(qTxt));
+      }
+      if (expMs > 0) {
+        const daysLeft = Math.ceil((expMs - Date.now()) / 86400000);
+        if (daysLeft <= 0) {
+          parts.push(`<span class="badge badge-bad" style="padding:1px 6px; font-size:10.5px">Истёк</span>`);
+        } else if (daysLeft <= 3) {
+          parts.push(`<span class="badge badge-warn" style="padding:1px 6px; font-size:10.5px">${daysLeft} дн.</span>`);
+        } else {
+          parts.push(`${daysLeft} дн.`);
+        }
+      } else if (expMs < 0) {
+        const defDays = Math.max(1, Math.round(Math.abs(expMs) / 86400000));
+        parts.push(`<span class="badge badge-info" style="padding:1px 6px; font-size:10.5px">${defDays} дн. после 1-го входа</span>`);
+      }
+      if (ipLim > 0) parts.push(`IP≤${ipLim}`);
+      return parts.length ? parts.join(" · ") : "Безлимит";
+    }
+
     function renderClientsTable() {
       const tbody = $("clientsTableBody");
       const cached = getActiveCachedData();
@@ -1753,6 +1887,14 @@
       const filtered = q
         ? allClients.filter((c) => (c.email || "").toLowerCase().includes(q) || (c.id || "").toLowerCase().includes(q))
         : allClients;
+      const sorted = getSortedClients(filtered);
+
+      document.querySelectorAll("th.sortable[data-sort]").forEach((th) => {
+        const isActive = appState.clientSort.key === th.dataset.sort;
+        th.classList.toggle("active", isActive);
+        const ind = th.querySelector(".sort-ind");
+        if (ind) ind.textContent = isActive ? (appState.clientSort.dir === "desc" ? "▼" : "▲") : "";
+      });
 
       $("clientsCountBadge").textContent = String(allClients.length);
 
@@ -1766,28 +1908,36 @@
         return;
       }
 
-      if (!filtered.length) {
+      if (!sorted.length) {
         tbody.innerHTML = `<tr><td colspan="5" style="color:var(--text-muted); text-align:center; padding:26px">Ничего не найдено по фильтру "${escapeHtml(q)}".</td></tr>`;
         return;
       }
 
       if (!appState.selectedClientEmail || !allClients.some((c) => getClientKey(c) === appState.selectedClientEmail)) {
-        appState.selectedClientEmail = getClientKey(filtered[0]);
+        appState.selectedClientEmail = getClientKey(sorted[0]);
       }
 
-      tbody.innerHTML = filtered.map((c) => {
+      tbody.innerHTML = sorted.map((c) => {
         const cKey = getClientKey(c);
         const cLabel = getClientLabel(c);
         const isSel = cKey === appState.selectedClientEmail;
         const statusBtn = c.enable
           ? `<button class="badge badge-ok toggle-pill btn-toggle-client" data-email="${escapeHtml(cKey)}" data-enable="0" title="Нажмите, чтобы временно отключить">Активен</button>`
           : `<button class="badge badge-bad toggle-pill btn-toggle-client" data-email="${escapeHtml(cKey)}" data-enable="1" title="Нажмите, чтобы включить">Отключён</button>`;
+        const limBytes = Number(c.totalGB || 0);
+        const usedBytes = Number(c.down || 0) + Number(c.up || 0);
+        let quotaBarHtml = "";
+        if (limBytes > 0) {
+          const pct = Math.max(0, Math.min(100, Math.round((usedBytes / limBytes) * 100)));
+          const barCls = pct >= 95 ? " bad" : pct >= 75 ? " warn" : "";
+          quotaBarHtml = `<div class="quota-bar-track" title="Израсходовано ${pct}% квоты"><div class="quota-bar-fill${barCls}" style="width:${pct}%"></div></div>`;
+        }
         return `
           <tr class="clickable-row ${isSel ? "selected-row" : ""}" data-email="${escapeHtml(cKey)}">
             <td><strong>${escapeHtml(cLabel)}</strong></td>
             <td>${statusBtn}</td>
-            <td class="badge-mono">${formatBytes(c.down)} / ${formatBytes(c.up)}</td>
-            <td style="font-size:12px; color:var(--text-muted)">${escapeHtml(formatClientQuota(c))}</td>
+            <td class="badge-mono"><div>${formatBytes(c.down)} / ${formatBytes(c.up)}</div>${quotaBarHtml}</td>
+            <td style="font-size:12px; color:var(--text-muted)">${renderClientQuotaHtml(c)}</td>
             <td>
               <div class="row" style="gap:6px">
                 <button class="btn btn-sm btn-copy-vless" data-email="${escapeHtml(cKey)}">Копировать</button>
@@ -1937,7 +2087,7 @@
       }
     }
 
-    function openServerModal(srv = null) {
+    function openServerModal(srv = null, focusPass = false) {
       $("serverModalTitle").textContent = srv ? `Редактировать: ${srv.name}` : "Добавить новый VPS";
       $("fId").value = srv ? srv.id : "";
       $("fName").value = srv ? srv.name : "";
@@ -1950,8 +2100,13 @@
       $("fPanelPath").value = srv ? srv.panel_path : "/secret-path/";
       $("fPanelUser").value = srv && srv.panel_username ? srv.panel_username : "";
       $("fPanelPass").value = srv && srv.panel_password ? srv.panel_password : "";
+      $("fPanelPass").type = "password";
+      $("btnToggleModalPass").textContent = "Показать";
       $("fDonor").value = srv ? srv.active_donor : "www.uva.nl";
       openModal("serverModal");
+      if (focusPass) {
+        setTimeout(() => $("fPanelPass")?.focus(), 50);
+      }
     }
 
     async function saveServerForm(ev) {
@@ -2080,6 +2235,7 @@
             return;
           }
           appState.sshOkMap[reqId] = true;
+          appState.telUpdatedMap[reqId] = new Date().toLocaleTimeString();
           if (!silent) {
             showToast(`Данные с VPS обновлены: клиентов ${(res.data.clients || []).length}`, "ok");
           }
@@ -2375,7 +2531,8 @@
 
     async function setRuPolicy(blockRu, btn) {
       const srv = getActiveServer();
-      if (!srv) return;
+      if (!srv) return false;
+      let changed = false;
       await withButtonBusy(btn, "Применение...", async () => {
         const res = await api("/api/servers/ru-policy", "POST", { id: srv.id, block_ru: blockRu });
         if (handleNeedsKey(res)) return;
@@ -2383,9 +2540,11 @@
           showToast(res.error || "Ошибка смены политики РФ", "bad");
           return;
         }
+        changed = true;
         showToast(blockRu ? "Блокировка РФ на сервере включена" : "Трафик РФ на сервере разрешён", "ok");
-        await refreshState();
       });
+      if (changed) await refreshState();
+      return changed;
     }
 
     async function createBackup(btn) {
@@ -2541,6 +2700,24 @@
       } catch (e) {
         showToast(e?.message || "Ошибка сохранения лимитов", "bad");
       }
+    }
+
+    async function resetClientTraffic(btn) {
+      const srv = getActiveServer();
+      const email = ($("limEmail").value || "").trim();
+      if (!srv || !email) return;
+      if (!confirm(`Сбросить счётчик трафика (входящий и исходящий в 0) для клиента "${email}"?`)) return;
+      await withButtonBusy(btn, "Сброс...", async () => {
+        const res = await api("/api/servers/client-reset-traffic", "POST", { id: srv.id, email });
+        if (handleNeedsKey(res)) return;
+        if (!res.ok) {
+          showToast(res.error || "Не удалось сбросить трафик", "bad");
+          return;
+        }
+        closeModal("limitsModal");
+        showToast(`Трафик клиента ${email} сброшен`, "ok");
+        await importFromVps($("btnRefreshClients"), true);
+      });
     }
 
     async function deleteClient(email, btn) {
@@ -2706,19 +2883,35 @@
     }
 
     // Привязка событий
+    function activateTab(tabName) {
+      const panel = $(`tab-${tabName}`);
+      const btn = document.querySelector(`.tab-btn[data-tab="${tabName}"]`);
+      if (!panel || !btn) return;
+      document.querySelectorAll(".tab-btn").forEach((b) => b.classList.remove("active"));
+      document.querySelectorAll(".tab-panel").forEach((p) => p.classList.remove("active"));
+      btn.classList.add("active");
+      panel.classList.add("active");
+      try { sessionStorage.setItem("rcc_active_tab", tabName); } catch (_) {}
+    }
+
     document.querySelectorAll(".tab-btn").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        document.querySelectorAll(".tab-btn").forEach((b) => b.classList.remove("active"));
-        document.querySelectorAll(".tab-panel").forEach((p) => p.classList.remove("active"));
-        btn.classList.add("active");
-        $(`tab-${btn.dataset.tab}`).classList.add("active");
-      });
+      btn.addEventListener("click", () => activateTab(btn.dataset.tab));
     });
 
     $("btnProbeAll").addEventListener("click", (e) => probeAllServers(e.currentTarget));
     $("btnAddServer").addEventListener("click", () => openServerModal(null));
     $("btnEmptyAdd").addEventListener("click", () => openServerModal(null));
     $("btnEditServer").addEventListener("click", () => openServerModal(getActiveServer()));
+    $("btnSetPanelPass").addEventListener("click", () => {
+      const srv = getActiveServer();
+      if (srv) openServerModal(srv, true);
+    });
+    $("btnToggleModalPass").addEventListener("click", () => {
+      const inp = $("fPanelPass");
+      const show = inp.type === "password";
+      inp.type = show ? "text" : "password";
+      $("btnToggleModalPass").textContent = show ? "Скрыть" : "Показать";
+    });
     $("btnDeleteServer").addEventListener("click", deleteActiveServer);
     $("btnCloseServerModal").addEventListener("click", () => closeModal("serverModal"));
     $("btnCancelServerModal").addEventListener("click", () => closeModal("serverModal"));
@@ -2732,6 +2925,11 @@
     $("btnRunHealth").addEventListener("click", (e) => runHealthCheck(e.currentTarget, false));
     $("btnRestartXui").addEventListener("click", (e) => restartXui(e.currentTarget));
     $("btnEnableSniffing").addEventListener("click", (e) => enableSniffing(e.currentTarget));
+    $("btnFixDomainStrategy").addEventListener("click", async (e) => {
+      if (await setRuPolicy(true, e.currentTarget)) {
+        await importFromVps(null, true);
+      }
+    });
     $("btnBlockRu").addEventListener("click", (e) => setRuPolicy(true, e.currentTarget));
     $("btnAllowRu").addEventListener("click", (e) => setRuPolicy(false, e.currentTarget));
 
@@ -2805,6 +3003,18 @@
     });
     $("btnRefreshClients").addEventListener("click", (e) => importFromVps(e.currentTarget, false));
     $("clientFilter").addEventListener("input", renderClientsTable);
+    document.querySelectorAll("th.sortable[data-sort]").forEach((th) => {
+      th.addEventListener("click", () => {
+        const key = th.dataset.sort;
+        if (appState.clientSort.key === key) {
+          appState.clientSort.dir = appState.clientSort.dir === "asc" ? "desc" : "asc";
+        } else {
+          appState.clientSort.key = key;
+          appState.clientSort.dir = (key === "traffic" || key === "enable") ? "desc" : "asc";
+        }
+        renderClientsTable();
+      });
+    });
     $("btnCopyClientVless").addEventListener("click", () => copyText($("clientVlessText").textContent, "VLESS ссылка"));
     $("btnCopyQrPng").addEventListener("click", () => copyQrPngToClipboard($("clientVlessText").textContent, `${appState.selectedClientEmail || "qr"}.png`));
     $("btnSaveClientQrPng").addEventListener("click", async () => {
@@ -2874,6 +3084,7 @@
       }
     });
     $("btnLoadLogs").addEventListener("click", (e) => loadLogs(e.currentTarget));
+    $("btnCopyLogs").addEventListener("click", () => copyText($("logsOutput").textContent, "Системные логи"));
     $("logFilterInput").addEventListener("input", applyLogFilter);
 
     $("btnCloseSshModal").addEventListener("click", () => closeModal("sshKeyModal"));
@@ -2894,6 +3105,7 @@
 
     $("btnCloseLimitsModal").addEventListener("click", () => closeModal("limitsModal"));
     $("btnCancelLimitsModal").addEventListener("click", () => closeModal("limitsModal"));
+    $("btnResetClientTraffic").addEventListener("click", (e) => resetClientTraffic(e.currentTarget));
     $("limitsForm").addEventListener("submit", saveLimitsForm);
 
     $("btnShutdownServer").addEventListener("click", async () => {
@@ -2913,6 +3125,9 @@
 
     (async () => {
       try {
+        let savedTab = "";
+        try { savedTab = sessionStorage.getItem("rcc_active_tab") || ""; } catch (_) {}
+        if (savedTab) activateTab(savedTab);
         await refreshState();
         await autoSyncIfNeeded();
       } catch (e) {

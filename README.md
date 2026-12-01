@@ -1,6 +1,6 @@
 # 🎛️ Reality Control Center
 
-[![Version: v1.5.4](https://img.shields.io/badge/Version-v1.5.4-brightgreen.svg)](https://github.com/mnswdx/reality-control-center)
+[![Version: v1.5.5](https://img.shields.io/badge/Version-v1.5.5-brightgreen.svg)](https://github.com/mnswdx/reality-control-center)
 [![License: Unlicense](https://img.shields.io/badge/License-Unlicense-blue.svg)](LICENSE)
 [![Python: 3.10+](https://img.shields.io/badge/Python-3.10+-yellow.svg)]()
 [![Platform: Windows | Linux | macOS](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS-blue.svg)]()
@@ -224,6 +224,16 @@ reality-control-center/
 python -m compileall -q app.py control_center tests
 python -W default tests/test_control_center.py
 ```
+
+<details>
+<summary><b>Что нового в v1.5.5</b></summary>
+
+- **Реквизиты 3x-ui:** скрытие кнопок копирования при пустых логине/пароле, кнопка «Задать пароль» с фокусом в модальном окне при отсутствии сохранённого пароля и переключатель «Показать / Скрыть» для поля пароля.
+- **Политика РФ и Sniffing:** визуальная фиксация активного режима (`✓ Блокировка РФ включена` / `✓ Трафик РФ разрешён`), предупреждение при стратегии `AsIs` с кнопкой «Включить IPIfNonMatch» в один клик.
+- **Клиенты и таблицы:** сортировка клиентов по колонкам, мини-прогрессбар квоты трафика, цветовая подсветка срока действия и кнопка «Сбросить трафик» в окне лимитов (`POST /api/servers/client-reset-traffic`).
+- **Удобства:** время последнего обновления телеметрии, запоминание активной вкладки в `sessionStorage` и кнопка «Копировать» для системных логов.
+
+</details>
 
 <details>
 <summary><b>Что нового в v1.5.4</b></summary>

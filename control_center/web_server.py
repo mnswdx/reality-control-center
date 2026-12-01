@@ -508,6 +508,7 @@ def _make_handler(app: ControlCenterApp):
                 "/api/servers/client-delete": lambda: self._handle_client_delete(data),
                 "/api/servers/client-toggle": lambda: self._handle_client_toggle(data),
                 "/api/servers/client-limits": lambda: self._handle_client_limits(data),
+                "/api/servers/client-reset-traffic": lambda: self._handle_client_reset_traffic(data),
                 "/api/servers/reality-settings": lambda: self._handle_reality_settings(data),
                 "/api/servers/enable-sniffing": lambda: self._handle_enable_sniffing(data),
                 "/api/servers/xui-restart": lambda: self._handle_xui_restart(data),
@@ -896,6 +897,25 @@ def _make_handler(app: ControlCenterApp):
                                 c["totalGB"] = res.get("totalGB", 0)
                                 c["expiryTime"] = res.get("expiryTime", 0)
                                 c["limitIp"] = res.get("limitIp", 0)
+            self._send_json(res)
+
+        def _handle_client_reset_traffic(self, data: Dict[str, Any]) -> None:
+            srv = self._resolve_server(data)
+            if not srv:
+                return
+            email = str(data.get("email") or data.get("client_id") or "").strip()
+            if not email:
+                self._send_json({"ok": False, "error": "Не указано имя или UUID клиента."}, HTTPStatus.BAD_REQUEST)
+                return
+            res = vps_ops.reset_client_traffic_on_server(srv, email)
+            if res.get("ok"):
+                with app.lock:
+                    cached = app.server_cache.get(srv.id)
+                    if cached and isinstance(cached.get("clients"), list):
+                        for c in cached["clients"]:
+                            if c.get("email") == email or c.get("id") == email:
+                                c["up"] = 0
+                                c["down"] = 0
             self._send_json(res)
 
         def _handle_reality_settings(self, data: Dict[str, Any]) -> None:
