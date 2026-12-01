@@ -1,6 +1,6 @@
 # 🎛️ Reality Control Center
 
-[![Version: v1.5.3](https://img.shields.io/badge/Version-v1.5.3-brightgreen.svg)](https://github.com/mnswdx/reality-control-center)
+[![Version: v1.5.4](https://img.shields.io/badge/Version-v1.5.4-brightgreen.svg)](https://github.com/mnswdx/reality-control-center)
 [![License: Unlicense](https://img.shields.io/badge/License-Unlicense-blue.svg)](LICENSE)
 [![Python: 3.10+](https://img.shields.io/badge/Python-3.10+-yellow.svg)]()
 [![Platform: Windows | Linux | macOS](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS-blue.svg)]()
@@ -224,6 +224,13 @@ reality-control-center/
 python -m compileall -q app.py control_center tests
 python -W default tests/test_control_center.py
 ```
+
+<details>
+<summary><b>Что нового в v1.5.4</b></summary>
+
+- **Импорт реквизитов `3x-ui`:** автоматическое считывание логина админки напрямую из таблицы `users` в `/etc/x-ui/x-ui.db` (даже если VPS настраивался без `reality-forge`), проверка `/root/` и `~/reality-forge-credentials.txt`, а также явная индикация захешированного пароля в UI.
+
+</details>
 
 <details>
 <summary><b>Что нового в v1.5.3</b></summary>

@@ -435,8 +435,11 @@ def import_server_state(profile: ServerProfile) -> Dict[str, Any]:
     py_code = REMOTE_XUI_COMMON_PY + r"""
 out = {
     "creds": {},
+    "creds_file_found": False,
     "panel_port": None,
     "panel_path": None,
+    "panel_username": None,
+    "panel_password_hashed": False,
     "ru_policy": "unknown",
     "domain_strategy": "AsIs",
     "sniffing": {"enabled": False, "destOverride": []},
@@ -514,18 +517,20 @@ try:
 except Exception:
     pass
 
-creds_path = "/root/reality-forge-credentials.txt"
-if os.path.exists(creds_path):
-    with open(creds_path, encoding="utf-8", errors="ignore") as cf:
-        txt = cf.read()
-    m_port = re.search(r"Локальный порт:\s*(\d+)", txt)
-    m_path = re.search(r"Секретный URL-путь:\s*(\S+)", txt)
-    m_user = re.search(r"Логин:\s*(\S+)", txt)
-    m_pass = re.search(r"Пароль:\s*(\S+)", txt)
-    if m_port: out["creds"]["panel_local_port"] = int(m_port.group(1))
-    if m_path: out["creds"]["panel_path"] = m_path.group(1)
-    if m_user: out["creds"]["panel_username"] = m_user.group(1)
-    if m_pass: out["creds"]["panel_password"] = m_pass.group(1)
+for creds_path in ("/root/reality-forge-credentials.txt", os.path.expanduser("~/reality-forge-credentials.txt")):
+    if os.path.exists(creds_path):
+        out["creds_file_found"] = True
+        with open(creds_path, encoding="utf-8", errors="ignore") as cf:
+            txt = cf.read()
+        m_port = re.search(r"Локальный порт:\s*(\d+)", txt)
+        m_path = re.search(r"Секретный URL-путь:\s*(\S+)", txt)
+        m_user = re.search(r"Логин:\s*(\S+)", txt)
+        m_pass = re.search(r"Пароль:\s*(\S+)", txt)
+        if m_port: out["creds"]["panel_local_port"] = int(m_port.group(1))
+        if m_path: out["creds"]["panel_path"] = m_path.group(1)
+        if m_user: out["creds"]["panel_username"] = m_user.group(1)
+        if m_pass: out["creds"]["panel_password"] = m_pass.group(1)
+        break
 
 db_path = "/etc/x-ui/x-ui.db"
 if os.path.exists(db_path):
@@ -544,6 +549,17 @@ if os.path.exists(db_path):
         if wb is not None:
             wb = "/" + str(wb).strip("/") + "/"
             out["panel_path"] = wb if wb != "//" else "/"
+
+        if cur.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='users'").fetchone():
+            u_row = cur.execute("SELECT username, password FROM users ORDER BY id ASC LIMIT 1").fetchone()
+            if u_row:
+                if u_row[0] and str(u_row[0]).strip():
+                    out["panel_username"] = str(u_row[0]).strip()
+                raw_pw = str(u_row[1] or "")
+                if raw_pw.startswith(("$2a$", "$2b$", "$2y$", "$argon2", "$pbkdf2")):
+                    out["panel_password_hashed"] = True
+                elif raw_pw.strip() and not out["creds"].get("panel_password"):
+                    out["creds"]["panel_password"] = raw_pw.strip()
 
         xtpl = get_setting("xrayTemplateConfig")
         if xtpl:
@@ -678,8 +694,9 @@ print(json.dumps(out, ensure_ascii=False))
             profile.panel_path = cand_path
             patch["panel_path"] = cand_path
 
-    if creds.get("panel_username"):
-        cand_user = str(creds["panel_username"]).strip()
+    raw_panel_user = data.get("panel_username") or creds.get("panel_username")
+    if raw_panel_user:
+        cand_user = str(raw_panel_user).strip()
         if cand_user and cand_user != profile.panel_username:
             profile.panel_username = cand_user
             patch["panel_username"] = cand_user

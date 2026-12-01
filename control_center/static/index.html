@@ -1676,10 +1676,19 @@
         ? `Занят другим VPS (${appState.tunnelOwnerIp})`
         : appState.tunnelActive ? "Туннель активен" : "Туннель остановлен";
 
+      const cached = getActiveCachedData();
+
       $("credUrl").textContent = appState.panelUrl || `http://127.0.0.1:${srv.panel_local_port}${srv.panel_path}`;
-      $("credUser").textContent = srv.panel_username || "— (нажмите Обновить с VPS)";
+      $("credUser").textContent = srv.panel_username
+        || (cached ? "— (не найден в x-ui.db — задайте в «Изменить»)" : "— (нажмите Обновить с VPS)");
       if (!srv.panel_password) {
-        $("credPass").textContent = "—";
+        if (cached && cached.panel_password_hashed) {
+          $("credPass").textContent = "Захеширован в x-ui.db — задайте вручную в «Изменить»";
+        } else if (cached) {
+          $("credPass").textContent = "— (задайте вручную в «Изменить»)";
+        } else {
+          $("credPass").textContent = "—";
+        }
         $("btnTogglePass").style.display = "none";
       } else {
         $("btnTogglePass").style.display = "inline-flex";
@@ -1706,7 +1715,6 @@
         $("targetDonorInput").value = srv.active_donor || "";
       }
 
-      const cached = getActiveCachedData();
       const sn = cached && cached.sniffing;
       const dStrat = (cached && cached.domain_strategy) || "";
       if (sn && typeof sn.enabled === "boolean") {

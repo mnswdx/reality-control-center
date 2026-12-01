@@ -56,7 +56,7 @@ class TestStaticAndVersions(unittest.TestCase):
             ast.parse(pf.read_text(encoding="utf-8"), filename=str(pf))
 
     def test_version_consistency(self) -> None:
-        self.assertEqual(control_center.__version__, "1.5.3")
+        self.assertEqual(control_center.__version__, "1.5.4")
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
         self.assertIn(f"v{control_center.__version__}", readme)
         html_raw = (ROOT / "control_center" / "static" / "index.html").read_text(encoding="utf-8")
@@ -569,6 +569,8 @@ class TestAuditRegressionSuite(unittest.TestCase):
             )
             conn.execute("INSERT INTO settings (key, value) VALUES ('webPort', '5541')")
             conn.execute("INSERT INTO settings (key, value) VALUES ('webBasePath', 'secret-p')")
+            conn.execute("CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT, password TEXT)")
+            conn.execute("INSERT INTO users (username, password) VALUES ('panel_admin_db', '$2a$10$exampleBcryptHashValue12345')")
 
             # Inbound 1: отключённый, чтобы проверить выбор активного id=2
             conn.execute(
@@ -814,6 +816,9 @@ finally:
                 with mock.patch("control_center.vps_ops._run_vps_json", side_effect=_fake_imp_json):
                     imp1 = vps_ops.import_server_state(srv_imp)
                     self.assertTrue(imp1["ok"])
+                    self.assertEqual(imp1["profile"]["panel_username"], "panel_admin_db")
+                    self.assertTrue(imp1["data"]["panel_password_hashed"])
+                    self.assertEqual(imp1["profile"]["panel_password"], "")
                     cl_ex = next(c for c in imp1["data"]["clients"] if c["email"] == "existing1")
                     self.assertEqual(cl_ex["expiryTime"], 1799999999000)
 
@@ -1092,6 +1097,7 @@ finally:
         self.assertIn("btn-dl-creds", html_raw)
         self.assertIn("sentinelVpnPort", html_raw)
         self.assertIn("resetActiveServerUiState", html_raw)
+        self.assertIn("panel_password_hashed", html_raw)
 
         vps_src = (ROOT / "control_center" / "vps_ops.py").read_text(encoding="utf-8")
         self.assertIn("Start-Sleep -Seconds 2", vps_src)
