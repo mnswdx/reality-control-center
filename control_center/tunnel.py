@@ -11,8 +11,10 @@ import shlex
 import signal
 import socket
 import subprocess
+import sys
+import tempfile
 import time
-from typing import List, Optional, Tuple
+from typing import Any, List, Optional, Tuple
 import webbrowser
 
 from control_center.config import (
@@ -27,6 +29,35 @@ from control_center.config import (
 )
 
 _FLAGS_WITH_ARG = {"-b", "-c", "-D", "-E", "-e", "-F", "-I", "-i", "-J", "-L", "-l", "-m", "-O", "-o", "-p", "-Q", "-R", "-S", "-W", "-w"}
+_NET_ERR_MARKERS = (
+    "connection timed out",
+    "operation timed out",
+    "timed out",
+    "connection refused",
+    "no route to host",
+    "network is unreachable",
+    "could not resolve",
+    "name or service not known",
+    "connection reset",
+    "kex_exchange_identification",
+)
+_AUTH_ERR_MARKERS = (
+    "permission denied",
+    "authentication failed",
+    "too many authentication failures",
+    "publickey",
+    "keyboard-interactive",
+)
+_DETACHED_TUNNEL_PROCS: List[Any] = []
+
+
+def _track_detached_proc(proc: Any) -> None:
+    """Хранит ссылки на живые фоновые процессы и очищает завершившиеся (предотвращает ResourceWarning)."""
+    _DETACHED_TUNNEL_PROCS[:] = [
+        p for p in _DETACHED_TUNNEL_PROCS if getattr(p, "poll", lambda: 0)() is None
+    ]
+    if getattr(proc, "poll", lambda: 0)() is None:
+        _DETACHED_TUNNEL_PROCS.append(proc)
 
 
 def _ps_single_quote(val: str) -> str:
@@ -35,7 +66,7 @@ def _ps_single_quote(val: str) -> str:
 
 
 class TunnelManager:
-    """Управление безопасным пробросом портов панели 3x-ui через SSH."""
+    """Управление безопасным пробросом портов панели 3x-ui через SSH (локальный порт отделён от webPort VPS)."""
 
     def __init__(
         self,
@@ -45,9 +76,11 @@ class TunnelManager:
         ssh_port: int = DEFAULT_SSH_PORT,
         ssh_user: str = "root",
         ssh_key: Optional[str] = None,
+        local_port: Optional[int] = None,
     ):
         self.vps_ip = validate_vps_host(vps_ip)
         self.panel_port = validate_port(panel_port, DEFAULT_PANEL_LOCAL_PORT, "panel_port")
+        self.local_port = validate_port(local_port, self.panel_port, "local_port") if local_port else self.panel_port
         self.panel_path = normalize_panel_path(panel_path)
         self.ssh_port = validate_port(ssh_port, DEFAULT_SSH_PORT, "ssh_port")
         self.ssh_user = validate_ssh_user(ssh_user)
@@ -56,14 +89,29 @@ class TunnelManager:
     def is_tunnel_active(self) -> bool:
         """Проверяет, слушает ли настроенный локальный порт входящие соединения."""
         try:
-            with socket.create_connection(("127.0.0.1", self.panel_port), timeout=1.0):
+            with socket.create_connection(("127.0.0.1", self.local_port), timeout=1.0):
                 return True
         except Exception:
             return False
 
+    @staticmethod
+    def _find_free_local_port(start_port: int) -> Optional[int]:
+        """Подбирает свободный локальный порт на 127.0.0.1 при конфликте с посторонним процессом."""
+        candidates = list(range(max(1025, start_port + 1), min(65536, start_port + 30))) + [0]
+        for cand in candidates:
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+                try:
+                    if os.name == "nt" and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+                        s.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+                    s.bind(("127.0.0.1", cand))
+                    return int(s.getsockname()[1])
+                except OSError:
+                    continue
+        return None
+
     def _port_match_regex(self) -> re.Pattern:
-        """Регулярное выражение с границами токена для точного совпадения порта (554 != 5541)."""
-        return re.compile(rf"(?:^|\s)(?:-L\s*)?{self.panel_port}:(?:127\.0\.0\.1|localhost):{self.panel_port}(?:\s|$)")
+        """Регулярное выражение с границами токена для точного совпадения локального порта (554 != 5541)."""
+        return re.compile(rf"(?:^|\s)(?:-L\s*)?{self.local_port}:(?:127\.0\.0\.1|localhost):\d+(?:\s|$)")
 
     @staticmethod
     def _extract_target_from_cmdline(cmdline: str) -> Optional[str]:
@@ -125,8 +173,31 @@ class TunnelManager:
                     pid_s, cmdline = line.split("|", 1)
                     if pid_s.strip().isdigit() and pattern.search(cmdline):
                         matches.append((int(pid_s.strip()), cmdline.strip()))
+            elif sys.platform == "darwin":
+                # На macOS pgrep -af не печатает аргументы командной строки, поэтому используем BSD ps
+                res = subprocess.run(
+                    ["ps", "-axo", "pid=,command="],
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=4,
+                )
+                if res.returncode != 0:
+                    return False, []
+                for line in (res.stdout or "").splitlines():
+                    parts = line.strip().split(None, 1)
+                    if len(parts) == 2 and parts[0].isdigit() and "ssh" in parts[1] and pattern.search(parts[1]):
+                        matches.append((int(parts[0]), parts[1]))
             else:
-                res = subprocess.run(["pgrep", "-af", f"{self.panel_port}:127.0.0.1:{self.panel_port}"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=4)
+                res = subprocess.run(
+                    ["pgrep", "-af", f"{self.local_port}:127.0.0.1:"],
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=4,
+                )
                 if res.returncode not in (0, 1):
                     return False, []
                 for line in (res.stdout or "").splitlines():
@@ -138,7 +209,7 @@ class TunnelManager:
             return False, []
 
     def get_active_tunnel_target(self) -> Optional[str]:
-        """Определяет IP/хост удалённого VPS, к которому сейчас поднят SSH-туннель на panel_port."""
+        """Определяет IP/хост удалённого VPS, к которому сейчас поднят SSH-туннель на local_port."""
         if not self.is_tunnel_active():
             return None
         ok, procs = self._list_matching_ssh_processes()
@@ -164,23 +235,33 @@ class TunnelManager:
         """Возвращает полный локальный URL для входа в панель без двойных слэшей."""
         clean_path = (self.panel_path or "").strip("/")
         if not clean_path:
-            return f"http://127.0.0.1:{self.panel_port}/"
-        return f"http://127.0.0.1:{self.panel_port}/{clean_path}/"
+            return f"http://127.0.0.1:{self.local_port}/"
+        return f"http://127.0.0.1:{self.local_port}/{clean_path}/"
 
     def start_tunnel(self, open_browser: bool = True, switch_if_other: bool = False) -> Tuple[bool, str]:
         """Запускает фоновый процесс SSH для проброса локального порта панели."""
         state, owner = self._inspect_port_owner()
+        reassigned_note = ""
         if state == "other":
             if switch_if_other:
                 ok_stop, stop_msg = self.stop_tunnel()
                 if not ok_stop:
-                    return False, f"Порт {self.panel_port} занят туннелем к {owner}: {stop_msg}"
+                    return False, f"Порт {self.local_port} занят туннелем к {owner}: {stop_msg}"
             else:
-                return False, f"BUSY_OTHER|{owner}|Порт {self.panel_port} сейчас занят туннелем к {owner}."
+                return False, f"BUSY_OTHER|{owner}|Порт {self.local_port} сейчас занят туннелем к {owner}."
         elif state == "foreign":
-            return False, f"BUSY_FOREIGN|Порт {self.panel_port} занят сторонним локальным процессом (не SSH). Смените локальный порт панели в настройках VPS."
+            orig_port = self.local_port
+            alt_port = self._find_free_local_port(orig_port)
+            if not alt_port:
+                return (
+                    False,
+                    f"BUSY_FOREIGN|Локальный порт {orig_port} занят сторонним процессом (не SSH). "
+                    f"Освободите его или смените локальный порт проброса (удалённый webPort {self.panel_port} на VPS менять не нужно).",
+                )
+            self.local_port = alt_port
+            reassigned_note = f"Локальный порт {orig_port} был занят — автоматически выбран свободный {alt_port}. "
         elif state in ("self", "unknown"):
-            msg = f"Туннель уже активен и слушает порт {self.panel_port}."
+            msg = f"Туннель уже активен и слушает порт {self.local_port}."
             if open_browser:
                 self.open_browser()
             return True, msg
@@ -188,7 +269,7 @@ class TunnelManager:
         cmd = [
             "ssh",
             "-N",
-            "-L", f"{self.panel_port}:127.0.0.1:{self.panel_port}",
+            "-L", f"{self.local_port}:127.0.0.1:{self.panel_port}",
             "-p", str(self.ssh_port),
             "-o", "ConnectTimeout=5",
             "-o", "StrictHostKeyChecking=accept-new",
@@ -203,28 +284,55 @@ class TunnelManager:
             if os.name == "nt":
                 creationflags = subprocess.CREATE_NEW_PROCESS_GROUP | 0x00000008  # DETACHED_PROCESS
 
-            proc = subprocess.Popen(
-                cmd,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                stdin=subprocess.DEVNULL,
-                creationflags=creationflags,
-            )
+            err_text = ""
+            with tempfile.TemporaryFile() as err_tf:
+                proc = subprocess.Popen(
+                    cmd,
+                    stdout=subprocess.DEVNULL,
+                    stderr=err_tf,
+                    stdin=subprocess.DEVNULL,
+                    creationflags=creationflags,
+                )
 
-            for _ in range(7):
-                if proc.poll() is not None:
-                    break
-                time.sleep(0.5)
-                if self.is_tunnel_active():
-                    if open_browser:
-                        self.open_browser()
-                    return True, f"Туннель успешно поднят! Панель доступна на {self.get_panel_url()}"
+                # Ждём до 6 сек (12 x 0.5s), чтобы превысить ConnectTimeout=5 и не конфликтовать с окном пароля
+                for _ in range(12):
+                    if proc.poll() is not None:
+                        break
+                    time.sleep(0.5)
+                    if self.is_tunnel_active():
+                        _track_detached_proc(proc)
+                        if open_browser:
+                            self.open_browser()
+                        return True, f"{reassigned_note}Туннель успешно поднят! Панель доступна на {self.get_panel_url()}"
 
-            if os.name == "nt":
-                forward_arg = f"{self.panel_port}:127.0.0.1:{self.panel_port}"
+                # Останавливаем недозапущенный фоновый процесс, чтобы исключить гонку за порт/ключи
+                if proc.poll() is None:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=1.5)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.wait(timeout=1.5)
+
+                err_tf.seek(0)
+                err_text = err_tf.read().decode("utf-8", errors="replace").strip()
+
+            err_low = err_text.lower()
+            last_err_line = err_text.splitlines()[-1].strip() if err_text else ""
+            is_host_key_err = "host key verification failed" in err_low
+            is_auth_err = any(m in err_low for m in _AUTH_ERR_MARKERS)
+            is_net_err = any(m in err_low for m in _NET_ERR_MARKERS) and not is_auth_err
+
+            if is_host_key_err:
+                return False, f"Ошибка проверки ключа сервера SSH (Host key): {last_err_line}"
+            if is_net_err:
+                return False, f"Сетевая ошибка SSH к {self.vps_ip}:{self.ssh_port}: {last_err_line}"
+
+            if os.name == "nt" and (is_auth_err or not err_low):
+                forward_arg = f"{self.local_port}:127.0.0.1:{self.panel_port}"
                 target_arg = f"{self.ssh_user}@{self.vps_ip}"
                 ps_script = "\n".join([
-                    f"$Host.UI.RawUI.WindowTitle = {_ps_single_quote(f'SSH-туннель {self.vps_ip}:{self.panel_port}')}",
+                    f"$Host.UI.RawUI.WindowTitle = {_ps_single_quote(f'SSH-туннель {self.vps_ip}:{self.local_port}')}",
                     f"Write-Host {_ps_single_quote(f'Введите пароль от {self.vps_ip} и НЕ закрывайте это окно, пока работаете с 3x-ui')}",
                     (
                         "& ssh -N "
@@ -238,19 +346,25 @@ class TunnelManager:
                     "if ($LASTEXITCODE -ne 0) { Read-Host 'Ошибка подключения. Нажмите Enter для закрытия' }",
                 ])
                 encoded = base64.b64encode(ps_script.encode("utf-16le")).decode("ascii")
-                subprocess.Popen(
+                ps_proc = subprocess.Popen(
                     ["powershell", "-NoProfile", "-EncodedCommand", encoded],
                     creationflags=subprocess.CREATE_NEW_CONSOLE,
                 )
-                return False, f"NEEDS_PASSWORD|Открыто окно SSH-входа для {self.vps_ip}. Введите пароль от сервера — панель откроется автоматически."
+                _track_detached_proc(ps_proc)
+                return (
+                    False,
+                    f"NEEDS_PASSWORD|{reassigned_note}Открыто окно SSH-входа для {self.vps_ip}. "
+                    f"Введите пароль от сервера, а затем откройте панель по кнопке.",
+                )
 
-            return False, f"Не удалось поднять туннель на порт {self.panel_port}. Настройте SSH-ключ или проверьте доступность сервера."
+            detail = last_err_line or "Настройте SSH-ключ или проверьте доступность сервера."
+            return False, f"Не удалось поднять туннель на порт {self.local_port}: {detail}"
 
         except Exception as e:
             return False, f"Ошибка при запуске SSH-туннеля: {e}"
 
     def stop_tunnel(self) -> Tuple[bool, str]:
-        """Завершает только те процессы SSH, которые пробрасывают ровно локальный порт panel_port."""
+        """Завершает только те процессы SSH, которые пробрасывают ровно локальный порт local_port."""
         if not self.is_tunnel_active():
             return True, "Туннель уже отключён."
 
@@ -259,8 +373,8 @@ class TunnelManager:
             pids = [pid for pid, _ in procs]
             if not pids:
                 if ok:
-                    return False, f"Порт {self.panel_port} занят сторонним процессом (не SSH-туннелем)."
-                return False, f"Не удалось определить процесс-владелец порта {self.panel_port}."
+                    return False, f"Порт {self.local_port} занят сторонним процессом (не SSH-туннелем)."
+                return False, f"Не удалось определить процесс-владелец порта {self.local_port}."
 
             if os.name == "nt":
                 pid_list = ",".join(str(p) for p in pids)
@@ -275,7 +389,7 @@ class TunnelManager:
                 time.sleep(0.5)
                 if not self.is_tunnel_active():
                     return True, "Туннель успешно остановлен."
-                return False, f"Порт {self.panel_port} всё ещё занят. {res.stderr.strip()}"
+                return False, f"Порт {self.local_port} всё ещё занят. {res.stderr.strip()}"
 
             for pid in pids:
                 try:
@@ -285,7 +399,7 @@ class TunnelManager:
             time.sleep(0.3)
             if not self.is_tunnel_active():
                 return True, "Туннель остановлен."
-            return False, f"Не удалось освободить порт {self.panel_port}."
+            return False, f"Не удалось освободить порт {self.local_port}."
         except Exception as e:
             return False, f"Ошибка при остановке туннеля: {e}"
 

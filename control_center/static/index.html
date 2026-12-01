@@ -199,6 +199,7 @@
       padding: 22px 26px 40px;
       max-width: 1440px;
       width: 100%;
+      min-width: 0;
     }
 
     .topbar {
@@ -308,6 +309,11 @@
       border-radius: var(--radius);
       padding: 18px;
       box-shadow: 0 6px 20px rgba(0, 0, 0, 0.25);
+      min-width: 0;
+      max-width: 100%;
+    }
+    .kpi-card {
+      min-width: 0;
     }
     .card-header {
       display: flex;
@@ -545,6 +551,15 @@
       padding: 22px;
       box-shadow: 0 24px 64px rgba(0, 0, 0, 0.65);
     }
+    .modal-footer {
+      position: sticky;
+      bottom: -22px;
+      background: var(--bg-card);
+      padding: 12px 0 18px;
+      margin: 6px 0 -18px;
+      border-top: 1px solid var(--border-soft);
+      z-index: 3;
+    }
     .modal-head {
       display: flex;
       align-items: center;
@@ -610,10 +625,10 @@
     .diag-item.warn { border-color: rgba(245, 158, 11, 0.35); color: #fde68a; background: rgba(245, 158, 11, 0.08); }
 
     @media (max-width: 980px) {
-      .layout { grid-template-columns: 1fr; }
-      .sidebar { height: auto; position: static; border-right: none; border-bottom: 1px solid var(--border); }
-      .grid-2, .grid-clients, .form-grid { grid-template-columns: 1fr; }
-      .main { padding: 16px; }
+      .layout { grid-template-columns: minmax(0, 1fr); }
+      .sidebar { height: auto; position: static; border-right: none; border-bottom: 1px solid var(--border); min-width: 0; }
+      .grid-2, .grid-clients, .form-grid { grid-template-columns: minmax(0, 1fr); }
+      .main { padding: 16px; min-width: 0; }
     }
   </style>
 </head>
@@ -697,7 +712,7 @@
             <div class="kpi-card">
               <div class="kpi-title">Задержка и Джиттер</div>
               <div class="kpi-val" id="kpiPing">—</div>
-              <div class="kpi-sub" id="kpiPingSub">Средний RTT до порта 443</div>
+              <div class="kpi-sub" id="kpiPingSub">Средний RTT до порта VLESS</div>
             </div>
             <div class="kpi-card">
               <div class="kpi-title">Активный SNI и политика РФ</div>
@@ -745,7 +760,7 @@
                 <button class="btn btn-sm btn-primary" id="btnRunHealth">Проверить здоровье</button>
               </div>
               <p class="card-desc">
-                Проверяет порт 443, SSH, TLS 1.3 handshake к Xray, локальный туннель 3x-ui и серию замеров пинга/джиттера.
+                Проверяет порт VLESS (<span id="sentinelVpnPort">443</span>), SSH, TLS 1.3 handshake к Xray, локальный туннель 3x-ui и серию замеров пинга/джиттера.
               </p>
               <div class="diag-log" id="healthLog">
                 <div class="diag-item" style="color:var(--text-muted)">Диагностика ещё не запускалась в этой сессии.</div>
@@ -782,6 +797,12 @@
                     <button class="btn btn-sm" id="btnTogglePass">Показать</button>
                     <button class="btn btn-sm" id="btnCopyPass">Копировать</button>
                   </span>
+                </div>
+              </div>
+              <div id="tunnelPendingBox" style="display:none; margin-top:12px; padding:10px 12px; border-radius:9px; border:1px solid rgba(56, 189, 248, 0.35); background:var(--accent-soft); font-size:12.5px">
+                <div class="row" style="justify-content:space-between; align-items:center; gap:8px">
+                  <span id="tunnelPendingText" style="color:#bae6fd">Ожидание ввода пароля SSH...</span>
+                  <a id="tunnelManualLink" class="btn btn-sm btn-primary" href="#" target="_blank" rel="noopener noreferrer">Открыть 3x-ui</a>
                 </div>
               </div>
             </div>
@@ -1063,8 +1084,8 @@
       <form id="serverForm" class="form-grid">
         <input type="hidden" id="fId">
         <div class="form-field full">
-          <label>Название сервера</label>
-          <input class="input" id="fName" placeholder="Например: Amsterdam Основной" required>
+          <label>Название сервера (опционально)</label>
+          <input class="input" id="fName" placeholder="Например: Amsterdam Основной" maxlength="64">
         </div>
         <div class="form-field">
           <label>IP-адрес или домен VPS *</label>
@@ -1072,15 +1093,15 @@
         </div>
         <div class="form-field">
           <label>Порт VLESS-REALITY</label>
-          <input class="input" id="fVpsPort" type="number" min="1" max="65535" value="443" required>
+          <input class="input" id="fVpsPort" type="number" min="1" max="65535" step="1" value="443" required>
         </div>
         <div class="form-field">
           <label>SSH порт</label>
-          <input class="input" id="fSshPort" type="number" min="1" max="65535" value="22" required>
+          <input class="input" id="fSshPort" type="number" min="1" max="65535" step="1" value="22" required>
         </div>
         <div class="form-field">
           <label>SSH пользователь</label>
-          <input class="input" id="fSshUser" value="root" required>
+          <input class="input" id="fSshUser" value="root" pattern="[A-Za-z_][A-Za-z0-9_.-]{0,31}" title="Только латиница, цифры и . _ -" required>
         </div>
         <div class="form-field full">
           <label>Путь к SSH-ключу (опционально — подберётся автоматически)</label>
@@ -1088,7 +1109,7 @@
         </div>
         <div class="form-field">
           <label>Локальный порт панели 3x-ui</label>
-          <input class="input" id="fPanelPort" type="number" min="1" max="65535" value="5541" required>
+          <input class="input" id="fPanelPort" type="number" min="1" max="65535" step="1" value="5541" required>
         </div>
         <div class="form-field">
           <label>Секретный URL путь 3x-ui</label>
@@ -1104,9 +1125,9 @@
         </div>
         <div class="form-field full">
           <label>Активный SNI-домен</label>
-          <input class="input" id="fDonor" value="www.uva.nl">
+          <input class="input" id="fDonor" value="www.uva.nl" required>
         </div>
-        <div class="form-field full row" style="justify-content:flex-end; margin-top:6px">
+        <div class="form-field full row modal-footer" style="justify-content:flex-end">
           <button type="button" class="btn" id="btnCancelServerModal">Отмена</button>
           <button type="submit" class="btn btn-primary">Сохранить сервер</button>
         </div>
@@ -1162,22 +1183,25 @@
         <input type="hidden" id="limEmail">
         <div class="form-field full">
           <label>Лимит трафика (GB, укажите 0 для безлимита)</label>
-          <input class="input" id="limGb" type="number" step="any" min="0" value="0">
+          <input class="input" id="limGb" type="number" step="any" min="0" max="1048576" value="0">
         </div>
         <div class="form-field">
           <label>Срок действия (дней от сегодня, 0 = бессрочно)</label>
-          <input class="input" id="limDays" type="number" min="0" value="0">
+          <input class="input" id="limDays" type="number" min="0" max="36500" step="1" value="0">
         </div>
         <div class="form-field">
           <label>Максимум устройств / IP (0 = безлимит)</label>
-          <input class="input" id="limIp" type="number" min="0" value="0">
+          <input class="input" id="limIp" type="number" min="0" max="10000" step="1" value="0">
+        </div>
+        <div class="form-field full" id="limExpiredHint" style="display:none; padding:8px 10px; border-radius:8px; background:var(--amber-soft); color:#fde68a; font-size:12px">
+          Срок действия клиента уже истёк. Укажите новое количество дней для продления или явно введите 0 для бессрочного режима.
         </div>
         <div class="form-field full">
           <label style="display:flex; align-items:center; gap:7px; text-transform:none; font-size:12.5px; color:var(--text-muted); cursor:pointer">
             <input type="checkbox" id="limAfterFirst"> Отсчёт срока после первого подключения (отложенный режим 3x-ui)
           </label>
         </div>
-        <div class="form-field full row" style="justify-content:flex-end; margin-top:8px">
+        <div class="form-field full row modal-footer" style="justify-content:flex-end">
           <button type="button" class="btn" id="btnCancelLimitsModal">Отмена</button>
           <button type="submit" class="btn btn-primary">Сохранить лимиты на VPS</button>
         </div>
@@ -1213,6 +1237,7 @@
       sshPollTimer: null,
       autoTelTimer: null,
       autoLogsTimer: null,
+      tunnelPollTimer: null,
       telBusy: false,
       logsBusy: false,
       autoTimersStopped: false,
@@ -1229,13 +1254,28 @@
         .replace(/'/g, "&#39;");
     }
 
-    function showToast(msg, kind = "info") {
+    function showToast(msg, kind = "info", actionLink = null) {
       const wrap = $("toastWrap");
       const el = document.createElement("div");
       el.className = `toast ${kind}`;
-      el.textContent = msg;
+      const textSpan = document.createElement("span");
+      textSpan.textContent = msg;
+      el.appendChild(textSpan);
+      if (actionLink && actionLink.url && String(actionLink.url).startsWith("http://127.0.0.1:")) {
+        el.style.display = "flex";
+        el.style.flexDirection = "column";
+        el.style.gap = "8px";
+        const a = document.createElement("a");
+        a.className = "btn btn-sm btn-primary";
+        a.href = actionLink.url;
+        a.target = "_blank";
+        a.rel = "noopener noreferrer";
+        a.textContent = actionLink.label || "Открыть";
+        a.style.alignSelf = "flex-start";
+        el.appendChild(a);
+      }
       wrap.appendChild(el);
-      setTimeout(() => el.remove(), 5000);
+      setTimeout(() => el.remove(), actionLink ? 15000 : 5000);
     }
 
     async function api(url, method = "GET", body = null) {
@@ -1259,7 +1299,11 @@
 
     async function withButtonBusy(btn, busyText, fn) {
       if (!btn) return await fn();
-      const prevHtml = btn.innerHTML;
+      if (btn.dataset.origHtml === undefined) {
+        btn.dataset.origHtml = btn.innerHTML;
+      }
+      const locks = Number(btn.dataset.lockCount || "0") + 1;
+      btn.dataset.lockCount = String(locks);
       btn.disabled = true;
       btn.textContent = busyText;
       try {
@@ -1267,8 +1311,14 @@
       } catch (e) {
         showToast(e?.message || "Непредвиденная ошибка", "bad");
       } finally {
-        btn.disabled = false;
-        btn.innerHTML = prevHtml;
+        const left = Math.max(0, Number(btn.dataset.lockCount || "1") - 1);
+        btn.dataset.lockCount = String(left);
+        if (left === 0) {
+          btn.disabled = false;
+          btn.innerHTML = btn.dataset.origHtml || btn.innerHTML;
+          delete btn.dataset.origHtml;
+          delete btn.dataset.lockCount;
+        }
       }
     }
 
@@ -1507,7 +1557,8 @@
             <td class="badge-mono">${escapeHtml(b.size_kb)} KB</td>
             <td>
               <div class="row" style="gap:6px">
-                <button class="btn btn-sm btn-dl-bkp" data-url="${escapeHtml(b.download_url)}">Скачать</button>
+                <button class="btn btn-sm btn-dl-bkp" data-url="${escapeHtml(b.download_url)}">Скачать DB</button>
+                ${b.has_creds && b.creds_download_url ? `<button class="btn btn-sm btn-dl-creds" data-url="${escapeHtml(b.creds_download_url)}">Креды (.txt)</button>` : ""}
                 <button class="btn btn-sm btn-warning btn-restore-bkp" data-folder="${escapeHtml(b.folder)}">Восстановить</button>
               </div>
             </td>
@@ -1516,6 +1567,9 @@
 
         bkpBody.querySelectorAll(".btn-dl-bkp").forEach((btn) => {
           btn.addEventListener("click", () => downloadBackupFile(btn.dataset.url, "x-ui.db"));
+        });
+        bkpBody.querySelectorAll(".btn-dl-creds").forEach((btn) => {
+          btn.addEventListener("click", () => downloadBackupFile(btn.dataset.url, "reality-forge-credentials.txt"));
         });
         bkpBody.querySelectorAll(".btn-restore-bkp").forEach((btn) => {
           btn.addEventListener("click", () => restoreBackup(btn.dataset.folder, btn));
@@ -1575,6 +1629,8 @@
         $("activeTitle").textContent = "Нет активного сервера";
         $("activeTags").innerHTML = "";
         $("topbarActions").style.visibility = "hidden";
+        if ($("sentinelVpnPort")) $("sentinelVpnPort").textContent = "443";
+        if ($("tunnelPendingBox")) $("tunnelPendingBox").style.display = "none";
         $("selectedClientTitle").textContent = "QR-код клиента";
         $("clientQrSvgBox").innerHTML = "";
         $("clientVlessText").textContent = "";
@@ -1582,6 +1638,8 @@
         $("clientQrPanel").style.display = "none";
         return;
       }
+
+      if ($("sentinelVpnPort")) $("sentinelVpnPort").textContent = String(srv.vps_port || 443);
 
       $("topbarActions").style.visibility = "visible";
       $("activeTitle").innerHTML = `${escapeHtml(srv.name || srv.vps_ip)} <span class="badge badge-info badge-mono">${escapeHtml(srv.vps_ip)}:${escapeHtml(srv.vps_port)}</span>`;
@@ -1669,12 +1727,24 @@
       renderAdvancedTab(cached);
     }
 
+    function getClientKey(c) {
+      return (c && (c.email || c.id)) ? String(c.email || c.id) : "";
+    }
+
+    function getClientLabel(c) {
+      if (!c) return "client";
+      if (c.email) return String(c.email);
+      return c.id ? `UUID:${String(c.id).slice(0, 8)}` : "client";
+    }
+
     function renderClientsTable() {
       const tbody = $("clientsTableBody");
       const cached = getActiveCachedData();
       const allClients = (cached && Array.isArray(cached.clients)) ? cached.clients : [];
       const q = ($("clientFilter").value || "").trim().toLowerCase();
-      const filtered = q ? allClients.filter((c) => (c.email || "").toLowerCase().includes(q)) : allClients;
+      const filtered = q
+        ? allClients.filter((c) => (c.email || "").toLowerCase().includes(q) || (c.id || "").toLowerCase().includes(q))
+        : allClients;
 
       $("clientsCountBadge").textContent = String(allClients.length);
 
@@ -1693,26 +1763,28 @@
         return;
       }
 
-      if (!appState.selectedClientEmail || !allClients.some((c) => c.email === appState.selectedClientEmail)) {
-        appState.selectedClientEmail = filtered[0].email;
+      if (!appState.selectedClientEmail || !allClients.some((c) => getClientKey(c) === appState.selectedClientEmail)) {
+        appState.selectedClientEmail = getClientKey(filtered[0]);
       }
 
       tbody.innerHTML = filtered.map((c) => {
-        const isSel = c.email === appState.selectedClientEmail;
+        const cKey = getClientKey(c);
+        const cLabel = getClientLabel(c);
+        const isSel = cKey === appState.selectedClientEmail;
         const statusBtn = c.enable
-          ? `<button class="badge badge-ok toggle-pill btn-toggle-client" data-email="${escapeHtml(c.email)}" data-enable="0" title="Нажмите, чтобы временно отключить">Активен</button>`
-          : `<button class="badge badge-bad toggle-pill btn-toggle-client" data-email="${escapeHtml(c.email)}" data-enable="1" title="Нажмите, чтобы включить">Отключён</button>`;
+          ? `<button class="badge badge-ok toggle-pill btn-toggle-client" data-email="${escapeHtml(cKey)}" data-enable="0" title="Нажмите, чтобы временно отключить">Активен</button>`
+          : `<button class="badge badge-bad toggle-pill btn-toggle-client" data-email="${escapeHtml(cKey)}" data-enable="1" title="Нажмите, чтобы включить">Отключён</button>`;
         return `
-          <tr class="clickable-row ${isSel ? "selected-row" : ""}" data-email="${escapeHtml(c.email)}">
-            <td><strong>${escapeHtml(c.email)}</strong></td>
+          <tr class="clickable-row ${isSel ? "selected-row" : ""}" data-email="${escapeHtml(cKey)}">
+            <td><strong>${escapeHtml(cLabel)}</strong></td>
             <td>${statusBtn}</td>
             <td class="badge-mono">${formatBytes(c.down)} / ${formatBytes(c.up)}</td>
             <td style="font-size:12px; color:var(--text-muted)">${escapeHtml(formatClientQuota(c))}</td>
             <td>
               <div class="row" style="gap:6px">
-                <button class="btn btn-sm btn-copy-vless" data-email="${escapeHtml(c.email)}">Копировать</button>
-                <button class="btn btn-sm btn-edit-limits" data-email="${escapeHtml(c.email)}">Лимиты</button>
-                <button class="btn btn-sm btn-danger btn-del-client" data-email="${escapeHtml(c.email)}">Удалить</button>
+                <button class="btn btn-sm btn-copy-vless" data-email="${escapeHtml(cKey)}">Копировать</button>
+                <button class="btn btn-sm btn-edit-limits" data-email="${escapeHtml(cKey)}">Лимиты</button>
+                <button class="btn btn-sm btn-danger btn-del-client" data-email="${escapeHtml(cKey)}">Удалить</button>
               </div>
             </td>
           </tr>
@@ -1732,15 +1804,15 @@
 
       tbody.querySelectorAll(".btn-edit-limits").forEach((btn) => {
         btn.addEventListener("click", () => {
-          const cl = allClients.find((x) => x.email === btn.dataset.email);
+          const cl = allClients.find((x) => getClientKey(x) === btn.dataset.email);
           if (cl) openLimitsModal(cl);
         });
       });
 
       tbody.querySelectorAll(".btn-copy-vless").forEach((btn) => {
         btn.addEventListener("click", () => {
-          const cl = allClients.find((x) => x.email === btn.dataset.email);
-          if (cl) copyText(cl.vless, `Ссылка ${cl.email}`);
+          const cl = allClients.find((x) => getClientKey(x) === btn.dataset.email);
+          if (cl) copyText(cl.vless, `Ссылка ${getClientLabel(cl)}`);
         });
       });
 
@@ -1748,7 +1820,7 @@
         btn.addEventListener("click", () => deleteClient(btn.dataset.email, btn));
       });
 
-      const activeClient = allClients.find((c) => c.email === appState.selectedClientEmail);
+      const activeClient = allClients.find((c) => getClientKey(c) === appState.selectedClientEmail);
       if (activeClient) {
         loadClientQr(activeClient);
       }
@@ -1760,7 +1832,8 @@
     }
 
     async function loadClientQr(client) {
-      $("selectedClientTitle").textContent = `QR-код: ${client.email}`;
+      const cKey = getClientKey(client);
+      $("selectedClientTitle").textContent = `QR-код: ${getClientLabel(client)}`;
       $("clientVlessText").textContent = client.vless;
       $("clientQrEmpty").style.display = "none";
       $("clientQrPanel").style.display = "block";
@@ -1773,14 +1846,20 @@
       $("clientQrSvgBox").innerHTML = `<div style="width:210px;height:210px;display:grid;place-items:center;color:#0f172a">Генерация QR...</div>`;
       try {
         const res = await api("/api/qr", "POST", { data: client.vless });
-        if (res.ok) {
-          client._qr_svg = res.svg;
-          if (appState.selectedClientEmail === client.email) {
-            $("clientQrSvgBox").innerHTML = res.svg;
-          }
+        if (!res.ok) {
+          const msg = res.error || "Ошибка генерации QR";
+          $("clientQrSvgBox").innerHTML = `<div style="padding:14px;color:#b91c1c;font-size:12.5px;text-align:center">${escapeHtml(msg)}</div>`;
+          showToast(msg, "bad");
+          return;
+        }
+        client._qr_svg = res.svg;
+        if (appState.selectedClientEmail === cKey) {
+          $("clientQrSvgBox").innerHTML = res.svg;
         }
       } catch (e) {
-        showToast(e.message, "bad");
+        const msg = e?.message || "Ошибка генерации QR";
+        $("clientQrSvgBox").innerHTML = `<div style="padding:14px;color:#b91c1c;font-size:12.5px;text-align:center">${escapeHtml(msg)}</div>`;
+        showToast(msg, "bad");
       }
     }
 
@@ -1818,16 +1897,25 @@
       await importFromVps($("btnImportVps"), true);
     }
 
-    async function selectServer(id) {
-      if (!id || id === appState.activeId) return;
+    function resetActiveServerUiState() {
+      if (appState.tunnelPollTimer) {
+        clearTimeout(appState.tunnelPollTimer);
+        appState.tunnelPollTimer = null;
+      }
       appState.selectedClientEmail = "";
       appState.showPass = false;
       appState.rawLogsText = "";
       appState.lastBackupDownloadUrl = "";
-      $("targetDonorInput").value = "";
-      $("backupResult").textContent = "";
-      $("btnDownloadBackup").style.display = "none";
-      $("logsOutput").textContent = "Нажмите «Загрузить логи», чтобы прочитать журнал x-ui и Xray с VPS.";
+      if ($("tunnelPendingBox")) $("tunnelPendingBox").style.display = "none";
+      if ($("targetDonorInput")) $("targetDonorInput").value = "";
+      if ($("backupResult")) $("backupResult").textContent = "";
+      if ($("btnDownloadBackup")) $("btnDownloadBackup").style.display = "none";
+      if ($("logsOutput")) $("logsOutput").textContent = "Нажмите «Загрузить логи», чтобы прочитать журнал x-ui и Xray с VPS.";
+    }
+
+    async function selectServer(id) {
+      if (!id || id === appState.activeId) return;
+      resetActiveServerUiState();
       try {
         const selRes = await api("/api/servers/select", "POST", { id });
         if (!selRes.ok) {
@@ -1860,19 +1948,51 @@
 
     async function saveServerForm(ev) {
       ev.preventDefault();
+      const rawIp = $("fIp").value.trim();
+      const rawUser = $("fSshUser").value.trim() || "root";
+      const rawPath = $("fPanelPath").value.trim() || "/secret-path/";
+      const rawDonor = $("fDonor").value.trim() || "www.uva.nl";
+      const vpsPort = Number($("fVpsPort").value);
+      const sshPort = Number($("fSshPort").value);
+      const panelPort = Number($("fPanelPort").value);
+
+      if (!rawIp || /[\s&|;`$><"'\\!{}()*?[\]]/.test(rawIp) || rawIp.startsWith("-")) {
+        showToast("Укажите корректный IPv4/IPv6 адрес или домен VPS (без пробелов и спецсимволов).", "bad");
+        return;
+      }
+      for (const [label, pVal] of [["Порт VLESS", vpsPort], ["SSH порт", sshPort], ["Локальный порт панели", panelPort]]) {
+        if (!Number.isInteger(pVal) || pVal < 1 || pVal > 65535) {
+          showToast(`${label} должен быть целым числом от 1 до 65535.`, "bad");
+          return;
+        }
+      }
+      if (!/^[A-Za-z_][A-Za-z0-9_.-]{0,31}$/.test(rawUser)) {
+        showToast("Некорректный SSH пользователь (допустимы латиница, цифры и . _ -).", "bad");
+        return;
+      }
+      if (/\s|[?#\\]/.test(rawPath)) {
+        showToast("URL путь панели 3x-ui не должен содержать пробелы или символы ? # \\.", "bad");
+        return;
+      }
+      const cleanDonor = rawDonor.replace(/^https?:\/\//i, "").split("/")[0].trim();
+      if (!cleanDonor || cleanDonor.startsWith("-") || cleanDonor.includes(":") || !/^[a-z0-9-]+(\.[a-z0-9-]+)+$/i.test(cleanDonor)) {
+        showToast("Укажите корректный домен SNI (например, www.uva.nl, без порта и префикса '-').", "bad");
+        return;
+      }
+
       const payload = {
         id: $("fId").value.trim(),
         name: $("fName").value.trim(),
-        vps_ip: $("fIp").value.trim(),
-        vps_port: Number($("fVpsPort").value || 443),
-        ssh_port: Number($("fSshPort").value || 22),
-        ssh_user: $("fSshUser").value.trim() || "root",
+        vps_ip: rawIp,
+        vps_port: vpsPort,
+        ssh_port: sshPort,
+        ssh_user: rawUser,
         ssh_key: $("fSshKey").value.trim() || null,
-        panel_local_port: Number($("fPanelPort").value || 5541),
-        panel_path: $("fPanelPath").value.trim() || "/secret-path/",
+        panel_local_port: panelPort,
+        panel_path: rawPath,
         panel_username: $("fPanelUser").value.trim(),
         panel_password: $("fPanelPass").value.trim(),
-        active_donor: $("fDonor").value.trim() || "www.uva.nl",
+        active_donor: cleanDonor,
         set_active: true,
       };
       try {
@@ -1886,9 +2006,12 @@
           delete appState.healthCache[payload.id];
           delete appState.probeMap[payload.id];
           appState.autoImportedIds.delete(payload.id);
+        } else {
+          resetActiveServerUiState();
         }
         closeModal("serverModal");
-        showToast(`Сервер ${payload.name || payload.vps_ip} сохранён`, "ok");
+        const savedName = (res.server && res.server.name) || payload.name || payload.vps_ip;
+        showToast(`Сервер ${savedName} сохранён`, "ok");
         await refreshState();
         await autoSyncIfNeeded();
       } catch (e) {
@@ -1912,6 +2035,7 @@
         delete appState.healthCache[srv.id];
         delete appState.probeMap[srv.id];
         appState.autoImportedIds.delete(srv.id);
+        resetActiveServerUiState();
         showToast("Профиль сервера удалён", "info");
         await refreshState();
       } catch (e) {
@@ -2063,52 +2187,91 @@
           }
           return;
         }
+        if (res.panel_url) {
+          appState.panelUrl = res.panel_url;
+        }
         if (res.ok && res.panel_url) {
+          if ($("tunnelPendingBox")) $("tunnelPendingBox").style.display = "none";
           showToast("Туннель поднят — открываю 3x-ui в новой вкладке", "ok");
           window.open(res.panel_url, "_blank", "noopener");
           return;
         }
         if (res.needs_password) {
-          showToast(res.message, "info");
-          let opened = false;
-          for (let i = 0; i < 20; i++) {
-            await new Promise((r) => setTimeout(r, 3000));
-            if (appState.autoTimersStopped || getActiveServer()?.id !== reqId) return;
-            try {
-              const st = await api("/api/servers/tunnel", "POST", { id: reqId, action: "status" });
-              if (st.active && !st.busy_foreign) {
-                appState.tunnelActive = true;
-                appState.tunnelOwnerIp = st.owner_ip || srv.vps_ip;
-                renderWorkspace();
-                window.open(st.panel_url, "_blank", "noopener");
-                showToast("Туннель готов, панель 3x-ui открыта", "ok");
-                opened = true;
-                break;
-              }
-            } catch (_) {}
+          const box = $("tunnelPendingBox");
+          const txtEl = $("tunnelPendingText");
+          const linkEl = $("tunnelManualLink");
+          if (box && txtEl && linkEl && res.panel_url) {
+            txtEl.textContent = "Введите пароль в окне SSH, затем откройте панель по кнопке:";
+            linkEl.href = res.panel_url;
+            box.style.display = "block";
           }
-          if (!opened) {
-            showToast("Время ожидания ввода пароля истекло (60с). Если окно SSH открыто — введите пароль и нажмите «Открыть 3x-ui» ещё раз.", "warn");
-          }
+          showToast(res.message, "info", res.panel_url ? { label: "Открыть 3x-ui", url: res.panel_url } : null);
+          pollTunnelAfterPassword(reqId);
           return;
         }
         showToast(res.message || "Не удалось запустить туннель", "bad");
       });
     }
 
+    function pollTunnelAfterPassword(reqId) {
+      if (appState.tunnelPollTimer) {
+        clearTimeout(appState.tunnelPollTimer);
+        appState.tunnelPollTimer = null;
+      }
+      let tries = 0;
+      const tick = async () => {
+        if (appState.autoTimersStopped || getActiveServer()?.id !== reqId) return;
+        tries += 1;
+        if (tries > 24) {
+          if ($("tunnelPendingText")) {
+            $("tunnelPendingText").textContent = "Если пароль введён и окно SSH не закрыто — нажмите «Открыть 3x-ui»:";
+          }
+          return;
+        }
+        try {
+          const st = await api("/api/servers/tunnel", "POST", { id: reqId, action: "status" });
+          if (st.active && !st.busy_foreign && getActiveServer()?.id === reqId) {
+            appState.tunnelActive = true;
+            appState.tunnelOwnerIp = st.owner_ip || getActiveServer()?.vps_ip || null;
+            if (st.panel_url) appState.panelUrl = st.panel_url;
+            renderWorkspace();
+            const box = $("tunnelPendingBox");
+            const txtEl = $("tunnelPendingText");
+            const linkEl = $("tunnelManualLink");
+            if (box && txtEl && linkEl && st.panel_url) {
+              txtEl.textContent = "Туннель активен! Нажмите для входа в панель 3x-ui:";
+              linkEl.href = st.panel_url;
+              box.style.display = "block";
+            }
+            showToast("Туннель готов — откройте 3x-ui по кнопке ниже", "ok", st.panel_url ? { label: "Открыть 3x-ui", url: st.panel_url } : null);
+            return;
+          }
+        } catch (_) {}
+        appState.tunnelPollTimer = setTimeout(tick, 2500);
+      };
+      appState.tunnelPollTimer = setTimeout(tick, 2500);
+    }
+
     async function stopTunnel(btn) {
       const srv = getActiveServer();
       if (!srv) return;
+      if (appState.tunnelPollTimer) {
+        clearTimeout(appState.tunnelPollTimer);
+        appState.tunnelPollTimer = null;
+      }
+      if ($("tunnelPendingBox")) $("tunnelPendingBox").style.display = "none";
       await withButtonBusy(btn, "Остановка...", async () => {
         const res = await api("/api/servers/tunnel", "POST", { id: srv.id, action: "stop" });
         appState.tunnelActive = Boolean(res.active);
         appState.tunnelOwnerIp = res.owner_ip || null;
+        if (res.panel_url) appState.panelUrl = res.panel_url;
         renderWorkspace();
         showToast(res.message || "Готово", res.ok ? "ok" : "bad");
       });
     }
 
     function renderHealthReport(r) {
+      const vpnPortLabel = String(getActiveServer()?.vps_port || 443);
       if (!r) {
         $("kpiHealth").textContent = "Не проверено";
         $("kpiHealth").style.color = "var(--text)";
@@ -2116,7 +2279,7 @@
         $("kpiPorts").textContent = "—";
         $("kpiTlsSub").textContent = "TLS 1.3 эмуляция не запускалась";
         $("kpiPing").textContent = "—";
-        $("kpiPingSub").textContent = "Средний RTT до порта 443";
+        $("kpiPingSub").textContent = `Средний RTT до порта ${vpnPortLabel}`;
         $("healthLog").innerHTML = `<div class="diag-item" style="color:var(--text-muted)">Диагностика для этого сервера ещё не запускалась в текущей сессии.</div>`;
         return;
       }
@@ -2138,7 +2301,7 @@
       $("kpiHealth").style.color = hColor;
       $("kpiHealthSub").textContent = `Туннель 3x-ui: ${r.port_panel_tunnel_open ? `поднят (HTTP ${r.panel_http_status})` : "остановлен"}`;
 
-      $("kpiPorts").textContent = `${r.port_vpn_open ? "443 OK" : "443 ЗАКРЫТ"} · ${r.port_ssh_open ? "SSH OK" : "SSH ЗАКРЫТ"}`;
+      $("kpiPorts").textContent = `${r.port_vpn_open ? `${vpnPortLabel} OK` : `${vpnPortLabel} ЗАКРЫТ`} · ${r.port_ssh_open ? "SSH OK" : "SSH ЗАКРЫТ"}`;
       $("kpiTlsSub").textContent = r.reality_handshake_ok
         ? `TLS эмуляция OK (${r.reality_tls_version}${r.reality_cipher ? ", " + r.reality_cipher : ""})`
         : "TLS handshake к Xray не удался";
@@ -2146,7 +2309,7 @@
       $("kpiPing").textContent = r.ping_avg ? `${r.ping_avg} ms` : "Нет отклика";
       $("kpiPingSub").textContent = r.ping_avg
         ? `Мин ${r.ping_min} / Макс ${r.ping_max} ms · Джиттер ${r.jitter_ms} ms`
-        : "Сервер не отвечает на TCP 443";
+        : `Сервер не отвечает на TCP ${vpnPortLabel}`;
 
       const logs = [];
       for (const w of (r.warnings || [])) logs.push(`<div class="diag-item warn">⚠ ${escapeHtml(w)}</div>`);
@@ -2295,20 +2458,28 @@
     }
 
     function openLimitsModal(client) {
-      $("limitsModalTitle").textContent = `Лимиты для ${client.email}`;
-      $("limEmail").value = client.email;
-      const gbVal = client.totalGB ? (Number(client.totalGB) / (1024 ** 3)).toFixed(1) : "0";
+      const cKey = getClientKey(client);
+      $("limitsModalTitle").textContent = `Лимиты для ${getClientLabel(client)}`;
+      $("limEmail").value = cKey;
+      const rawGb = client.totalGB ? (Number(client.totalGB) / (1024 ** 3)) : 0;
+      const gbVal = rawGb > 0 ? String(Number(rawGb.toFixed(rawGb < 0.001 ? 6 : 4))) : "0";
       $("limGb").value = gbVal;
+
       const expMs = Number(client.expiryTime || 0);
-      let daysVal = 0;
+      let daysVal = "0";
       let afterFirst = false;
+      const isExpired = expMs > 0 && expMs <= Date.now();
       if (expMs > Date.now()) {
-        daysVal = Math.max(1, Math.ceil((expMs - Date.now()) / 86400000));
+        daysVal = String(Math.max(1, Math.ceil((expMs - Date.now()) / 86400000)));
+      } else if (isExpired) {
+        daysVal = "";
       } else if (expMs < 0) {
-        daysVal = Math.max(1, Math.round(Math.abs(expMs) / 86400000));
+        daysVal = String(Math.max(1, Math.round(Math.abs(expMs) / 86400000)));
         afterFirst = true;
       }
-      $("limDays").value = String(daysVal);
+      $("limDays").value = daysVal;
+      $("limDays").placeholder = isExpired ? "Срок истёк (укажите дни или 0)" : "0";
+      if ($("limExpiredHint")) $("limExpiredHint").style.display = isExpired ? "block" : "none";
       $("limAfterFirst").checked = afterFirst;
       $("limIp").value = String(client.limitIp || 0);
       openModal("limitsModal");
@@ -2318,12 +2489,35 @@
       ev.preventDefault();
       const srv = getActiveServer();
       if (!srv) return;
+      const rawGbStr = $("limGb").value.trim().replace(",", ".");
+      const rawDaysStr = $("limDays").value.trim();
+      const rawIpStr = $("limIp").value.trim();
+      if (rawGbStr === "" || rawDaysStr === "" || rawIpStr === "") {
+        showToast("Заполните все поля лимитов (укажите 0, если ограничение не требуется).", "bad");
+        return;
+      }
+      const totalGb = Number(rawGbStr);
+      const daysValid = Number(rawDaysStr);
+      const limitIp = Number(rawIpStr);
+      if (!Number.isFinite(totalGb) || totalGb < 0 || totalGb > 1048576) {
+        showToast("Квота трафика (GB) должна быть конечным числом от 0 до 1048576.", "bad");
+        return;
+      }
+      if (!Number.isInteger(daysValid) || daysValid < 0 || daysValid > 36500) {
+        showToast("Срок действия (дней) должен быть целым числом от 0 до 36500.", "bad");
+        return;
+      }
+      if (!Number.isInteger(limitIp) || limitIp < 0 || limitIp > 10000) {
+        showToast("Лимит IP должен быть целым числом от 0 до 10000.", "bad");
+        return;
+      }
+
       const payload = {
         id: srv.id,
         email: $("limEmail").value,
-        total_gb: Number($("limGb").value || 0),
-        days_valid: Number($("limDays").value || 0),
-        limit_ip: Number($("limIp").value || 0),
+        total_gb: totalGb,
+        days_valid: daysValid,
+        limit_ip: limitIp,
         after_first: $("limAfterFirst").checked,
       };
       try {

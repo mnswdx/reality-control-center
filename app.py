@@ -8,6 +8,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 from typing import List, Optional
@@ -53,8 +54,13 @@ def _find_app_browser() -> str:
         candidates = ["brave-browser", "google-chrome", "chromium", "chromium-browser", "microsoft-edge"]
 
     for path in candidates:
-        if os.path.exists(path):
-            return path
+        if os.path.isabs(path):
+            if os.path.exists(path):
+                return path
+        else:
+            found = shutil.which(path)
+            if found:
+                return found
     return ""
 
 
@@ -84,15 +90,15 @@ def _open_url_in_browser(url: str, app_mode: bool = False) -> None:
 def main(argv: Optional[List[str]] = None):
     """Запускает веб-приложение Reality Control Center."""
     parser = argparse.ArgumentParser(description="Reality Control Center — Web Console для VLESS-REALITY VPS")
-    parser.add_argument("--port", type=int, default=DEFAULT_WEB_PORT, help=f"Локальный TCP-порт (по умолчанию {DEFAULT_WEB_PORT})")
+    parser.add_argument("--port", type=int, default=None, help=f"Локальный TCP-порт (по умолчанию {DEFAULT_WEB_PORT})")
     parser.add_argument("--app", action="store_true", help="Открыть в отдельном app-окне браузера без панели вкладок")
     parser.add_argument("--no-open", action="store_true", help="Не открывать браузер автоматически")
     args, _ = parser.parse_known_args(argv)
 
-    if args.port < 1 or args.port > 65535:
+    explicit_port = args.port is not None
+    preferred_port = DEFAULT_WEB_PORT if args.port is None else int(args.port)
+    if preferred_port < 1 or preferred_port > 65535:
         parser.error("--port должен быть в диапазоне от 1 до 65535")
-
-    preferred_port = int(args.port)
 
     if _is_panel_already_running(preferred_port):
         url = f"http://127.0.0.1:{preferred_port}/"
@@ -107,6 +113,10 @@ def main(argv: Optional[List[str]] = None):
         app = create_server(Path(current_dir), port=preferred_port)
     except OSError:
         app = create_server(Path(current_dir), port=0)
+        if explicit_port:
+            print(f"[!] Указанный порт {preferred_port} занят другим процессом. Панель запущена на свободном порту {app.port}.")
+        else:
+            print(f"[!] Порт {preferred_port} занят другим приложением. Панель запущена на свободном порту {app.port}.")
 
     url = f"http://127.0.0.1:{app.port}/"
 

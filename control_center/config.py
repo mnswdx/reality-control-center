@@ -9,9 +9,12 @@ from dataclasses import asdict, dataclass, field
 import ipaddress
 import json
 import os
+from pathlib import Path
 import re
+import shutil
 import threading
-from typing import Any, Dict, List, Optional, Tuple
+import time
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 # Безопасные обезличенные значения по умолчанию для публичного репозитория GitHub
 DEFAULT_VPS_IP = "127.0.0.1"
@@ -34,6 +37,10 @@ _LEGACY_FLAT_KEYS = (
 )
 _HOSTNAME_LABEL_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
 _SSH_USER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.-]{0,31}$")
+
+
+class ConfigCorruptError(ValueError):
+    """Ошибка чтения или синтаксического разбора config.local.json."""
 
 # Региональные пулы доноров для REALITY (разбиты по странам и зонам)
 REGIONAL_CANDIDATES: Dict[str, List[str]] = {
@@ -188,12 +195,44 @@ def validate_port(raw_port: Any, default: Optional[int] = None, label: str = "п
 
 
 def validate_active_donor(raw_donor: Any, default: str = DEFAULT_ACTIVE_DONOR) -> str:
-    """Проверяет имя SNI-донора (отклоняет пробелы и shell-метасимволы)."""
-    donor = str(raw_donor or default).strip() or default
-    donor = donor.replace("https://", "").replace("http://", "").split("/")[0].split(":")[0].strip()
+    """Проверяет имя SNI-донора (регистронезависимо убирает http(s)://, отклоняет пустые, двоеточия, ведущий '-' и не-домены)."""
+    if raw_donor is None:
+        donor = str(default or "").strip()
+        if not donor:
+            raise ValueError("Домен SNI не может быть пустым.")
+    elif not isinstance(raw_donor, str):
+        raise ValueError("Домен SNI должен быть строкой.")
+    else:
+        stripped = raw_donor.strip()
+        if not stripped:
+            donor = str(default or "").strip()
+            if not donor:
+                raise ValueError("Домен SNI не может быть пустым.")
+        else:
+            donor = stripped
+
+    # Регистронезависимо удаляем схему http:// или https:// и отрезаем путь, не скрывая двоеточия/порт
+    donor = re.sub(r"^https?://", "", donor, flags=re.IGNORECASE)
+    donor = donor.split("/")[0].strip()
+
+    if not donor:
+        raise ValueError("Домен SNI не может быть пустым.")
+    if donor.startswith("-") or donor.endswith("-"):
+        raise ValueError("Домен SNI не может начинаться или заканчиваться символом '-'.")
+    if ":" in donor:
+        raise ValueError("Домен SNI не должен содержать порт или символ ':'.")
     if any(ch.isspace() or ch in "&|;`$><\"'\\!{}()*?[]\r\n\x00" for ch in donor):
         raise ValueError("Домен SNI содержит недопустимые символы.")
-    return donor.lower()
+
+    donor = donor.lower()
+    if len(donor) > 253 or ".." in donor or donor.endswith("."):
+        raise ValueError("Некорректный формат домена SNI.")
+    labels = donor.split(".")
+    if len(labels) < 2 or not all(_HOSTNAME_LABEL_RE.match(lbl) for lbl in labels):
+        raise ValueError("Домен SNI должен быть корректным доменным именем (например, www.uva.nl).")
+    if labels[-1].isdigit():
+        raise ValueError("Домен SNI не должен быть IP-адресом.")
+    return donor
 
 
 @dataclass
@@ -246,7 +285,42 @@ def get_local_config_path() -> str:
     return os.path.join(base_dir, "config.local.json")
 
 
-def _read_raw_local_config() -> Dict[str, Any]:
+def _backup_corrupt_config(path: str) -> str:
+    """Создаёт резервную копию повреждённого config.local.json с суффиксом .corrupt.<timestamp>."""
+    src = Path(path)
+    raw_bytes = b""
+    try:
+        raw_bytes = src.read_bytes()
+    except OSError:
+        pass
+    if raw_bytes:
+        for existing in sorted(src.parent.glob(f"{src.name}.corrupt.*")):
+            try:
+                if existing.is_file() and existing.read_bytes() == raw_bytes:
+                    return str(existing)
+            except OSError:
+                continue
+
+    ts = int(time.time())
+    backup_path = src.parent / f"{src.name}.corrupt.{ts}"
+    counter = 1
+    while backup_path.exists():
+        backup_path = src.parent / f"{src.name}.corrupt.{ts}.{counter}"
+        counter += 1
+
+    try:
+        shutil.copy2(path, str(backup_path))
+        if os.name != "nt":
+            try:
+                os.chmod(str(backup_path), 0o600)
+            except OSError:
+                pass
+    except OSError:
+        return ""
+    return str(backup_path)
+
+
+def _read_raw_local_config(raise_on_corrupt: bool = True) -> Dict[str, Any]:
     with _CONFIG_LOCK:
         path = get_local_config_path()
         if not os.path.exists(path):
@@ -254,8 +328,16 @@ def _read_raw_local_config() -> Dict[str, Any]:
         try:
             with open(path, "r", encoding="utf-8") as f:
                 data = json.load(f)
-                return data if isinstance(data, dict) else {}
-        except Exception:
+            if not isinstance(data, dict):
+                raise ValueError("Корневой элемент JSON должен быть объектом.")
+            return data
+        except Exception as exc:
+            backup_path = _backup_corrupt_config(path)
+            if raise_on_corrupt:
+                hint = f" Резервная копия сохранена: {os.path.basename(backup_path)}" if backup_path else ""
+                raise ConfigCorruptError(
+                    f"Файл конфигурации {os.path.basename(path)} повреждён ({exc}).{hint}"
+                ) from exc
             return {}
 
 
@@ -329,16 +411,44 @@ def load_servers() -> Tuple[List[ServerProfile], str]:
         return servers, active_id
 
 
-def save_servers(servers: List[ServerProfile], active_id: str = "") -> bool:
-    """Потокобезопасно и атомарно сохраняет список серверов в config.local.json."""
+def save_servers(
+    servers: List[ServerProfile],
+    active_id: str = "",
+    deleted_ids: Optional[Set[str]] = None,
+) -> bool:
+    """Потокобезопасно и атомарно сохраняет список серверов в config.local.json, не удаляя невалидные записи."""
     with _CONFIG_LOCK:
-        data = _read_raw_local_config()
+        data = _read_raw_local_config(raise_on_corrupt=True)
         if not servers:
             active_id = ""
         elif not any(s.id == active_id for s in servers):
             active_id = servers[0].id
 
-        data["servers"] = [asdict(s) for s in servers]
+        # Сохраняем записи, которые не прошли валидацию в load_servers(), чтобы не терять их молча (BUG-18)
+        saved_ids = {s.id for s in servers}
+        preserved_invalid: List[Any] = []
+        old_list = data.get("servers")
+        if isinstance(old_list, list):
+            for old_item in old_list:
+                if not isinstance(old_item, dict):
+                    preserved_invalid.append(old_item)
+                    continue
+                old_id = str(old_item.get("id") or "")
+                if deleted_ids and old_id in deleted_ids:
+                    continue
+                if old_id and old_id in saved_ids:
+                    continue
+                is_valid = False
+                if old_item.get("vps_ip"):
+                    try:
+                        ServerProfile.from_dict(old_item)
+                        is_valid = True
+                    except ValueError:
+                        is_valid = False
+                if not is_valid:
+                    preserved_invalid.append(old_item)
+
+        data["servers"] = [asdict(s) for s in servers] + preserved_invalid
         data["active_server_id"] = active_id
 
         active = next((s for s in servers if s.id == active_id), None)
@@ -417,7 +527,7 @@ def delete_server(server_id: str) -> Tuple[List[ServerProfile], str]:
         servers = [s for s in servers if s.id != server_id]
         if active_id == server_id:
             active_id = servers[0].id if servers else ""
-        save_servers(servers, active_id)
+        save_servers(servers, active_id, deleted_ids={server_id})
         return servers, active_id
 
 

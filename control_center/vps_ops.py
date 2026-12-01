@@ -18,6 +18,7 @@ import secrets
 import shlex
 import shutil
 import socket
+import sqlite3
 import subprocess
 import time
 from typing import Any, Dict, List, Optional, Tuple
@@ -29,6 +30,7 @@ import qrcode.image.svg
 from control_center.config import (
     RadarConfig,
     ServerProfile,
+    normalize_panel_path,
     update_existing_server_fields,
     validate_active_donor,
     validate_port,
@@ -37,103 +39,10 @@ from control_center.config import (
 )
 from control_center.scanner import RealityScanner
 from control_center.switcher import apply_donor_on_server
+from control_center.xui_remote import REMOTE_XUI_COMMON_PY, build_xui_mutation_script
 
 ALLOWED_FINGERPRINTS = ("chrome", "firefox", "safari", "ios", "android", "edge", "random", "360", "qq")
 MAX_QR_BYTES = 2500
-
-_XUI_MUTATION_WRAPPER = r"""
-import glob, json, os, re, secrets, shutil, sqlite3, subprocess, sys, time, uuid
-
-db_path = "/etc/x-ui/x-ui.db"
-if not os.path.exists(db_path):
-    print(json.dumps({"ok": False, "error": "База /etc/x-ui/x-ui.db не найдена"}))
-    sys.exit(0)
-
-def find_xray_bin():
-    cand = shutil.which("xray")
-    if cand and os.path.exists(cand):
-        return cand
-    for p in sorted(glob.glob("/usr/local/x-ui/bin/xray-*")) + ["/usr/local/x-ui/bin/xray", "/usr/local/bin/xray", "/usr/bin/xray"]:
-        if os.path.exists(p):
-            return p
-    return ""
-
-def derive_pbk(r_set, r_sub):
-    pbk = r_sub.get("publicKey") or ""
-    if not pbk and r_set.get("privateKey"):
-        xb = find_xray_bin()
-        if xb:
-            try:
-                ko = subprocess.check_output([xb, "x25519", "-i", r_set["privateKey"]], text=True)
-                km = re.search(r'(?:Public(?:\s*key)?|Password)[^:]*:\s*(\S+)', ko, re.I)
-                if km:
-                    pbk = km.group(1)
-            except Exception:
-                pass
-    return pbk
-
-def pick_best_vless_inbound(cur):
-    rows = cur.execute(
-        "SELECT id, enable, remark, port, settings, stream_settings, sniffing FROM inbounds WHERE protocol='vless' ORDER BY id ASC"
-    ).fetchall()
-    best = None
-    best_key = None
-    for row in rows:
-        inb_id, enable, remark, port, s_raw, st_raw, sn_raw = row
-        try:
-            st_obj = json.loads(st_raw)
-        except Exception:
-            st_obj = {}
-        key = (0 if enable else 1, 0 if "realitySettings" in st_obj else 1, 0 if port == 443 else 1, inb_id)
-        if best is None or key < best_key:
-            best = (inb_id, remark, port, s_raw, st_raw, sn_raw)
-            best_key = key
-    return best
-
-was_active = subprocess.run(["systemctl", "is-active", "x-ui"], capture_output=True, text=True).stdout.strip() == "active"
-subprocess.run(["systemctl", "stop", "x-ui"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-conn = None
-_out_payload = None
-def emit(obj):
-    global _out_payload
-    _out_payload = obj
-
-try:
-    conn = sqlite3.connect(db_path)
-    cur = conn.cursor()
-    row = pick_best_vless_inbound(cur)
-    if not row:
-        emit({"ok": False, "error": "Активный VLESS inbound не найден"})
-    else:
-        inbound_id, remark, port, settings_raw, stream_raw, sniffing_raw = row
-        settings = json.loads(settings_raw)
-        stream = json.loads(stream_raw)
-        sniffing = json.loads(sniffing_raw) if sniffing_raw else {}
-
-        def save_settings():
-            cur.execute("UPDATE inbounds SET settings = ? WHERE id = ?", (json.dumps(settings), inbound_id))
-
-        def save_stream():
-            cur.execute("UPDATE inbounds SET stream_settings = ? WHERE id = ?", (json.dumps(stream), inbound_id))
-
-        def save_sniffing(new_sn):
-            cur.execute("UPDATE inbounds SET sniffing = ? WHERE id = ?", (json.dumps(new_sn), inbound_id))
-
-__MUTATION_BODY__
-finally:
-    if conn is not None:
-        conn.close()
-    if was_active:
-        sr = subprocess.run(["systemctl", "start", "x-ui"], capture_output=True, text=True)
-        is_act = subprocess.run(["systemctl", "is-active", "x-ui"], capture_output=True, text=True).stdout.strip() == "active"
-        if not is_act and (_out_payload is None or _out_payload.get("ok")):
-            err_txt = (sr.stderr or sr.stdout or "").strip()
-            _out_payload = {"ok": False, "error": f"Служба x-ui не запустилась после изменения: {err_txt or 'проверьте логи'}"}
-
-if _out_payload is None:
-    _out_payload = {"ok": False, "error": "Операция не вернула результат."}
-print(json.dumps(_out_payload, ensure_ascii=False))
-"""
 
 
 def _safe_backup_slug(vps_ip: str) -> str:
@@ -216,15 +125,15 @@ def _is_passwordless_key(priv_path: Path) -> bool:
 
 
 def _resolve_effective_ssh_key(profile: ServerProfile) -> Optional[str]:
-    """Возвращает путь к беспарольному ключу из профиля или локального ~/.ssh, ничего не создавая."""
-    if profile.ssh_key and os.path.exists(profile.ssh_key) and _is_passwordless_key(Path(profile.ssh_key)):
-        return profile.ssh_key
+    """Возвращает явно заданный SSH-ключ профиля или (если не задан) беспарольный ключ из ~/.ssh."""
+    if profile.ssh_key:
+        return profile.ssh_key if os.path.exists(profile.ssh_key) else None
     ssh_dir = Path.home() / ".ssh"
     for name in ("id_ed25519_radar", "id_ed25519", "id_rsa"):
         priv = ssh_dir / name
         if priv.exists() and Path(f"{priv}.pub").exists() and _is_passwordless_key(priv):
             return str(priv)
-    return profile.ssh_key if (profile.ssh_key and os.path.exists(profile.ssh_key)) else None
+    return None
 
 
 def _validated_profile_target(profile: ServerProfile) -> Tuple[str, str, int]:
@@ -329,9 +238,8 @@ def _run_xui_inbound_mutation(
     args: Optional[List[str]] = None,
     timeout: int = 25,
 ) -> Dict[str, Any]:
-    """Выполняет атомарную SQLite-мутацию активного VLESS inbound с корректной остановкой и запуском x-ui."""
-    indented = "\n".join(f"        {line}" if line.strip() else "" for line in mutation_body.strip("\n").splitlines())
-    py_code = _XUI_MUTATION_WRAPPER.replace("__MUTATION_BODY__", indented)
+    """Выполняет атомарную SQLite-мутацию активного VLESS inbound с корректной остановкой и проверкой x-ui/xray."""
+    py_code = build_xui_mutation_script(mutation_body, need_inbound=True)
     return _run_vps_json(profile, py_code, args=args, timeout=timeout)
 
 
@@ -385,8 +293,44 @@ def ensure_local_ssh_key(preferred_path: Optional[str] = None) -> Tuple[str, str
 
 
 def check_ssh_key_auth(profile: ServerProfile) -> Dict[str, Any]:
-    """Проверяет, работает ли беспарольный вход по SSH-ключу на VPS."""
-    priv_path, pub_text = ensure_local_ssh_key(profile.ssh_key)
+    """Проверяет, работает ли беспарольный вход по SSH-ключу на VPS (не перезаписывает явно заданный ключ)."""
+    explicit_key = (profile.ssh_key or "").strip()
+    if explicit_key:
+        if not os.path.exists(explicit_key):
+            _, pub_fallback = ensure_local_ssh_key(None)
+            return {
+                "ok": False,
+                "needs_key": True,
+                "ssh_key": explicit_key,
+                "pub_key": pub_fallback,
+                "install_cmd": _build_ssh_install_cmd(pub_fallback),
+                "error": f"Указанный SSH-ключ не найден: {explicit_key}",
+            }
+        priv_path = explicit_key
+        pub_file = Path(f"{priv_path}.pub")
+        pub_text = pub_file.read_text(encoding="utf-8", errors="ignore").strip() if pub_file.exists() else ""
+        if not pub_text and _is_passwordless_key(Path(priv_path)):
+            try:
+                pub_text = subprocess.check_output(
+                    ["ssh-keygen", "-y", "-P", "", "-f", priv_path],
+                    text=True,
+                    timeout=5,
+                ).strip()
+            except Exception:
+                pub_text = ""
+        res = run_ssh_python(profile, "print('SSH_OK')", timeout=10)
+        if res["ok"] and "SSH_OK" in res["stdout"]:
+            return {"ok": True, "ssh_key": priv_path, "pub_key": pub_text}
+        return {
+            "ok": False,
+            "needs_key": bool(res.get("needs_key", False)),
+            "ssh_key": priv_path,
+            "pub_key": pub_text,
+            "install_cmd": _build_ssh_install_cmd(pub_text) if pub_text else "",
+            "error": res.get("error", ""),
+        }
+
+    priv_path, pub_text = ensure_local_ssh_key(None)
     probe_profile = ServerProfile.from_dict({**profile.__dict__, "ssh_key": priv_path})
     res = run_ssh_python(probe_profile, "print('SSH_OK')", timeout=10)
     if res["ok"] and "SSH_OK" in res["stdout"]:
@@ -428,7 +372,7 @@ def launch_ssh_key_install(profile: ServerProfile) -> Dict[str, Any]:
                 "-o PreferredAuthentications=password,keyboard-interactive "
                 f"-- {_ps_single_quote(target_arg)} {_ps_single_quote(safe_remote)}"
             ),
-            "if ($LASTEXITCODE -eq 0) { Write-Host 'Готово! Вернитесь в браузер.'; Read-Host 'Нажмите Enter для закрытия' } else { Read-Host 'Ошибка. Нажмите Enter для закрытия' }",
+            "if ($LASTEXITCODE -eq 0) { Write-Host 'Готово! Окно закроется автоматически...'; Start-Sleep -Seconds 2 } else { Read-Host 'Ошибка. Нажмите Enter для закрытия' }",
         ])
         encoded_ps = base64.b64encode(ps_script.encode("utf-16le")).decode("ascii")
         subprocess.Popen(
@@ -488,9 +432,7 @@ def _build_vless_uri(
 
 def import_server_state(profile: ServerProfile) -> Dict[str, Any]:
     """Читает состояние, sniffing/domainStrategy и телеметрию с VPS (устойчиво к MOTD)."""
-    py_code = r"""
-import glob, json, os, re, shutil, sqlite3, subprocess, time
-
+    py_code = REMOTE_XUI_COMMON_PY + r"""
 out = {
     "creds": {},
     "panel_port": None,
@@ -502,15 +444,6 @@ out = {
     "clients": [],
     "telemetry": {},
 }
-
-def find_xray_bin():
-    cand = shutil.which("xray")
-    if cand and os.path.exists(cand):
-        return cand
-    for p in sorted(glob.glob("/usr/local/x-ui/bin/xray-*")) + ["/usr/local/x-ui/bin/xray", "/usr/local/bin/xray", "/usr/bin/xray"]:
-        if os.path.exists(p):
-            return p
-    return ""
 
 tel = {"cpu_pct": 0.0, "ram_used_mb": 0, "ram_total_mb": 0, "ram_pct": 0.0, "disk_used_gb": 0.0, "disk_total_gb": 0.0, "disk_pct": 0.0, "uptime_str": "", "xui_active": False, "xray_active": False, "xray_version": "", "active_conns": 0}
 try:
@@ -583,7 +516,8 @@ except Exception:
 
 creds_path = "/root/reality-forge-credentials.txt"
 if os.path.exists(creds_path):
-    txt = open(creds_path, encoding="utf-8", errors="ignore").read()
+    with open(creds_path, encoding="utf-8", errors="ignore") as cf:
+        txt = cf.read()
     m_port = re.search(r"Локальный порт:\s*(\d+)", txt)
     m_path = re.search(r"Секретный URL-путь:\s*(\S+)", txt)
     m_user = re.search(r"Логин:\s*(\S+)", txt)
@@ -595,120 +529,108 @@ if os.path.exists(creds_path):
 
 db_path = "/etc/x-ui/x-ui.db"
 if os.path.exists(db_path):
-    conn = sqlite3.connect(db_path)
-    cur = conn.cursor()
+    conn = sqlite3.connect(db_path, timeout=10.0)
+    try:
+        cur = conn.cursor()
 
-    def get_setting(k):
-        row = cur.execute("SELECT value FROM settings WHERE key=? ORDER BY id ASC LIMIT 1", (k,)).fetchone()
-        return row[0] if row else None
+        def get_setting(k):
+            row = cur.execute("SELECT value FROM settings WHERE key=? ORDER BY id ASC LIMIT 1", (k,)).fetchone()
+            return row[0] if row else None
 
-    wp = get_setting("webPort")
-    wb = get_setting("webBasePath")
-    if wp and str(wp).isdigit():
-        out["panel_port"] = int(wp)
-    if wb is not None:
-        wb = "/" + str(wb).strip("/") + "/"
-        out["panel_path"] = wb if wb != "//" else "/"
+        wp = get_setting("webPort")
+        wb = get_setting("webBasePath")
+        if wp and str(wp).isdigit():
+            out["panel_port"] = int(wp)
+        if wb is not None:
+            wb = "/" + str(wb).strip("/") + "/"
+            out["panel_path"] = wb if wb != "//" else "/"
 
-    xtpl = get_setting("xrayTemplateConfig")
-    if xtpl:
-        try:
-            routing_obj = json.loads(xtpl).get("routing") or {}
-            out["domain_strategy"] = routing_obj.get("domainStrategy") or "AsIs"
-            rules = routing_obj.get("rules") or []
-            has_block_ru = any(
-                isinstance(r, dict) and (r.get("ruleTag") == "block russia" or (r.get("outboundTag") == "blocked" and "geoip:ru" in (r.get("ip") or [])))
-                for r in rules
-            )
-            out["ru_policy"] = "block" if has_block_ru else "allow"
-        except Exception:
-            pass
+        xtpl = get_setting("xrayTemplateConfig")
+        if xtpl:
+            try:
+                routing_obj = json.loads(xtpl).get("routing") or {}
+                out["domain_strategy"] = routing_obj.get("domainStrategy") or "AsIs"
+                rules = routing_obj.get("rules") or []
+                has_block_ru = any(
+                    isinstance(r, dict) and (r.get("ruleTag") == "block russia" or (r.get("outboundTag") == "blocked" and "geoip:ru" in (r.get("ip") or [])))
+                    for r in rules
+                )
+                out["ru_policy"] = "block" if has_block_ru else "allow"
+            except Exception:
+                pass
 
-    rows = cur.execute(
-        "SELECT id, remark, port, enable, settings, stream_settings, sniffing FROM inbounds WHERE protocol='vless' ORDER BY id ASC"
-    ).fetchall()
-    best = None
-    best_key = None
-    for row in rows:
-        inb_id, remark, port, enable, s_raw, st_raw, sn_raw = row
-        try:
-            st_obj = json.loads(st_raw)
-        except Exception:
-            st_obj = {}
-        key = (0 if enable else 1, 0 if "realitySettings" in st_obj else 1, 0 if port == 443 else 1, inb_id)
-        if best is None or key < best_key:
-            best = row
-            best_key = key
+        best = pick_best_vless_inbound(cur)
+        if best:
+            inb_id, remark, port, s_raw, st_raw, sn_raw = best
+            settings = safe_json_loads(s_raw, "inbounds.settings")
+            stream = safe_json_loads(st_raw, "inbounds.stream_settings")
+            sn = safe_json_loads(sn_raw, "inbounds.sniffing", allow_empty=True)
+            out["sniffing"] = {"enabled": bool(sn.get("enabled")), "destOverride": sn.get("destOverride") or []}
+            r_set = stream.get("realitySettings") or {}
+            r_sub = r_set.get("settings") or {}
+            sni = (r_set.get("serverNames") or [""])[0] or (r_set.get("dest", "").split(":")[0])
+            sid = (r_set.get("shortIds") or [""])[0]
+            fp = r_sub.get("fingerprint") or "chrome"
+            pbk = derive_pbk(r_set, r_sub)
 
-    if best:
-        inb_id, remark, port, enable, s_raw, st_raw, sn_raw = best
-        settings = json.loads(s_raw)
-        stream = json.loads(st_raw)
-        sn = json.loads(sn_raw) if sn_raw else {}
-        out["sniffing"] = {"enabled": bool(sn.get("enabled")), "destOverride": sn.get("destOverride") or []}
-        r_set = stream.get("realitySettings") or {}
-        r_sub = r_set.get("settings") or {}
-        sni = (r_set.get("serverNames") or [""])[0] or (r_set.get("dest", "").split(":")[0])
-        sid = (r_set.get("shortIds") or [""])[0]
-        fp = r_sub.get("fingerprint") or "chrome"
-        pbk = r_sub.get("publicKey") or ""
-        if not pbk and r_set.get("privateKey"):
-            xb = find_xray_bin()
-            if xb:
-                try:
-                    ko = subprocess.check_output([xb, "x25519", "-i", r_set["privateKey"]], text=True)
-                    km = re.search(r'(?:Public(?:\s*key)?|Password)[^:]*:\s*(\S+)', ko, re.I)
-                    if km: pbk = km.group(1)
-                except Exception:
-                    pass
+            try:
+                ss_out = subprocess.run(["ss", "-Htan", "state", "established", f"( sport = :{port} )"], capture_output=True, text=True).stdout
+                tel["active_conns"] = len([ln for ln in ss_out.splitlines() if ln.strip()])
+            except Exception:
+                pass
 
-        try:
-            ss_out = subprocess.run(["ss", "-Htan", "state", "established", f"( sport = :{port} )"], capture_output=True, text=True).stdout
-            tel["active_conns"] = len([ln for ln in ss_out.splitlines() if ln.strip()])
-        except Exception:
-            pass
+            traffics = {}
+            if cur.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='client_traffics'").fetchone():
+                for tr in cur.execute("SELECT email, up, down, enable, expiry_time, total FROM client_traffics WHERE inbound_id=?", (inb_id,)).fetchall():
+                    traffics[tr[0]] = {"up": tr[1] or 0, "down": tr[2] or 0, "enable": bool(tr[3]), "expiry_time": tr[4] or 0, "total": tr[5] or 0}
 
-        traffics = {}
-        if cur.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='client_traffics'").fetchone():
-            for tr in cur.execute("SELECT email, up, down, enable, expiry_time, total FROM client_traffics WHERE inbound_id=?", (inb_id,)).fetchall():
-                traffics[tr[0]] = {"up": tr[1] or 0, "down": tr[2] or 0, "enable": bool(tr[3]), "expiry_time": tr[4] or 0, "total": tr[5] or 0}
-
-        out["inbound"] = {
-            "id": inb_id,
-            "remark": remark or "Reality",
-            "port": port,
-            "enable": bool(enable),
-            "sni": sni,
-            "pbk": pbk,
-            "sid": sid,
-            "fp": fp,
-        }
-        for c in settings.get("clients") or []:
-            if not isinstance(c, dict):
-                continue
-            email = c.get("email") or "client"
-            uid = c.get("id") or ""
-            flow = c.get("flow") or "xtls-rprx-vision"
-            stat = traffics.get(email, {"up": 0, "down": 0, "enable": bool(c.get("enable", True)), "expiry_time": 0, "total": 0})
-            out["clients"].append({
-                "id": uid,
-                "email": email,
-                "subId": c.get("subId") or "",
-                "enable": bool(c.get("enable", True)) and stat["enable"],
-                "up": stat["up"],
-                "down": stat["down"],
-                "limitIp": int(c.get("limitIp") or 0),
-                "totalGB": int(c.get("totalGB") or stat.get("total") or 0),
-                "expiryTime": int(c.get("expiryTime") or stat.get("expiry_time") or 0),
-                "flow": flow,
-            })
-    conn.close()
+            inb_en_row = cur.execute("SELECT enable FROM inbounds WHERE id=?", (inb_id,)).fetchone()
+            out["inbound"] = {
+                "id": inb_id,
+                "remark": remark or "Reality",
+                "port": port,
+                "enable": bool(inb_en_row[0]) if inb_en_row else True,
+                "sni": sni,
+                "pbk": pbk,
+                "sid": sid,
+                "fp": fp,
+            }
+            for c in settings.get("clients") or []:
+                if not isinstance(c, dict):
+                    continue
+                email = str(c.get("email") or "").strip()
+                uid = str(c.get("id") or "")
+                flow = c.get("flow") or "xtls-rprx-vision"
+                stat = traffics.get(email, {"up": 0, "down": 0, "enable": bool(c.get("enable", True)), "expiry_time": 0, "total": 0}) if email else {"up": 0, "down": 0, "enable": bool(c.get("enable", True)), "expiry_time": 0, "total": 0}
+                c_exp = int(c.get("expiryTime") or 0)
+                st_exp = int(stat.get("expiry_time") or 0)
+                eff_exp = st_exp if st_exp > 0 else (c_exp if c_exp != 0 else st_exp)
+                c_tot = int(c.get("totalGB") or 0)
+                st_tot = int(stat.get("total") or 0)
+                eff_tot = c_tot if c_tot > 0 else st_tot
+                out["clients"].append({
+                    "id": uid,
+                    "email": email,
+                    "subId": c.get("subId") or "",
+                    "enable": bool(c.get("enable", True)) and stat["enable"],
+                    "up": stat["up"],
+                    "down": stat["down"],
+                    "limitIp": int(c.get("limitIp") or 0),
+                    "totalGB": eff_tot,
+                    "expiryTime": eff_exp,
+                    "flow": flow,
+                })
+    except Exception as e:
+        out["ok"] = False
+        out["error"] = f"Ошибка чтения x-ui.db: {e}"
+    finally:
+        conn.close()
 
 out["telemetry"] = tel
 print(json.dumps(out, ensure_ascii=False))
 """
     data = _run_vps_json(profile, py_code, timeout=22)
-    if data.get("ok") is False and "clients" not in data:
+    if data.get("ok") is False:
         return data
 
     inb = data.get("inbound") or {}
@@ -731,7 +653,7 @@ print(json.dumps(out, ensure_ascii=False))
                 sid=inb_sid,
                 flow=str(cl.get("flow") or "xtls-rprx-vision"),
                 remark=inb_remark,
-                email=str(cl.get("email") or "client"),
+                email=str(cl.get("email") or cl.get("id") or "client"),
             )
         elif cl.get("vless"):
             host_sub = f"[{profile.vps_ip}]" if ":" in profile.vps_ip and not profile.vps_ip.startswith("[") else profile.vps_ip
@@ -739,37 +661,54 @@ print(json.dumps(out, ensure_ascii=False))
 
     creds = data.get("creds") or {}
     patch: Dict[str, Any] = {}
-    if data.get("panel_port"):
-        profile.panel_local_port = int(data["panel_port"])
-        patch["panel_local_port"] = profile.panel_local_port
-    elif creds.get("panel_local_port"):
-        profile.panel_local_port = int(creds["panel_local_port"])
-        patch["panel_local_port"] = profile.panel_local_port
 
-    if data.get("panel_path"):
-        profile.panel_path = data["panel_path"]
-        patch["panel_path"] = profile.panel_path
-    elif creds.get("panel_path"):
-        profile.panel_path = creds["panel_path"]
-        patch["panel_path"] = profile.panel_path
+    cand_port: Optional[int] = None
+    if data.get("panel_port"):
+        cand_port = int(data["panel_port"])
+    elif creds.get("panel_local_port"):
+        cand_port = int(creds["panel_local_port"])
+    if cand_port is not None and 1 <= cand_port <= 65535 and cand_port != int(profile.panel_local_port):
+        profile.panel_local_port = cand_port
+        patch["panel_local_port"] = cand_port
+
+    raw_path = data.get("panel_path") or creds.get("panel_path")
+    if raw_path:
+        cand_path = normalize_panel_path(str(raw_path))
+        if cand_path != profile.panel_path:
+            profile.panel_path = cand_path
+            patch["panel_path"] = cand_path
 
     if creds.get("panel_username"):
-        profile.panel_username = creds["panel_username"]
-        patch["panel_username"] = profile.panel_username
+        cand_user = str(creds["panel_username"]).strip()
+        if cand_user and cand_user != profile.panel_username:
+            profile.panel_username = cand_user
+            patch["panel_username"] = cand_user
     if creds.get("panel_password"):
-        profile.panel_password = creds["panel_password"]
-        patch["panel_password"] = profile.panel_password
-    if inb.get("sni"):
-        profile.active_donor = inb["sni"]
-        patch["active_donor"] = profile.active_donor
-    if data.get("ru_policy") in ("block", "allow", "unknown"):
-        profile.ru_policy = data["ru_policy"]
-        patch["ru_policy"] = profile.ru_policy
+        cand_pass = str(creds["panel_password"]).strip()
+        if cand_pass and cand_pass != profile.panel_password:
+            profile.panel_password = cand_pass
+            patch["panel_password"] = cand_pass
 
-    eff_key = _resolve_effective_ssh_key(profile)
-    if eff_key and profile.ssh_key != eff_key:
-        profile.ssh_key = eff_key
-        patch["ssh_key"] = eff_key
+    if inb.get("sni"):
+        try:
+            cand_donor = validate_active_donor(str(inb["sni"]), default="")
+            if cand_donor != profile.active_donor:
+                profile.active_donor = cand_donor
+                patch["active_donor"] = cand_donor
+        except ValueError:
+            pass
+
+    if data.get("ru_policy") in ("block", "allow", "unknown"):
+        cand_ru = str(data["ru_policy"])
+        if cand_ru != profile.ru_policy:
+            profile.ru_policy = cand_ru
+            patch["ru_policy"] = cand_ru
+
+    if not profile.ssh_key:
+        eff_key = _resolve_effective_ssh_key(profile)
+        if eff_key:
+            profile.ssh_key = eff_key
+            patch["ssh_key"] = eff_key
 
     if patch:
         updated = update_existing_server_fields(profile.id, expected_ip=profile.vps_ip, **patch)
@@ -780,10 +719,13 @@ print(json.dumps(out, ensure_ascii=False))
 
 
 def add_client_on_server(profile: ServerProfile, raw_name: str) -> Dict[str, Any]:
-    """Добавляет нового VLESS-REALITY клиента к существующему inbound."""
-    clean_name = re.sub(r"[^A-Za-z0-9._@-]", "", (raw_name or "").strip().replace(" ", "-"))
-    if not clean_name:
-        return {"ok": False, "error": "Имя клиента должно содержать латиницу, цифры или символы ._@-"}
+    """Добавляет нового VLESS-REALITY клиента к существующему inbound (с защитой от дубля в client_traffics)."""
+    clean_name = (raw_name or "").strip()
+    if not clean_name or not re.fullmatch(r"[A-Za-z0-9._@-]+", clean_name) or clean_name.startswith("-"):
+        return {
+            "ok": False,
+            "error": "Имя клиента должно содержать только латиницу, цифры и символы ._@- (без пробелов и ведущего '-').",
+        }
 
     mutation = r"""
 client_name = sys.argv[1]
@@ -807,11 +749,21 @@ else:
     })
     save_settings()
     if cur.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='client_traffics'").fetchone():
-        cur.execute(
-            "INSERT INTO client_traffics (inbound_id, enable, email, up, down, expiry_time, total, reset) "
-            "VALUES (?, 1, ?, 0, 0, 0, 0, 0)",
-            (inbound_id, client_name),
-        )
+        existing_tr = cur.execute(
+            "SELECT id FROM client_traffics WHERE email = ? ORDER BY id ASC LIMIT 1",
+            (client_name,),
+        ).fetchone()
+        if existing_tr:
+            cur.execute(
+                "UPDATE client_traffics SET inbound_id = ?, enable = 1, up = 0, down = 0, expiry_time = 0, total = 0, reset = 0 WHERE id = ?",
+                (inbound_id, existing_tr[0]),
+            )
+        else:
+            cur.execute(
+                "INSERT INTO client_traffics (inbound_id, enable, email, up, down, expiry_time, total, reset) "
+                "VALUES (?, 1, ?, 0, 0, 0, 0, 0)",
+                (inbound_id, client_name),
+            )
     conn.commit()
 
     r_set = stream.get("realitySettings") or {}
@@ -855,54 +807,60 @@ else:
 
 
 def remove_client_on_server(profile: ServerProfile, email: str) -> Dict[str, Any]:
-    """Удаляет клиента по email из inbound и таблицы client_traffics."""
-    if not email:
-        return {"ok": False, "error": "Не указано имя клиента"}
+    """Удаляет клиента по email или UUID из inbound и таблицы client_traffics."""
+    target = (email or "").strip()
+    if not target:
+        return {"ok": False, "error": "Не указан идентификатор клиента"}
 
     mutation = r"""
-target_email = sys.argv[1]
+target_id = sys.argv[1]
 clients = settings.get("clients") or []
-new_clients = [c for c in clients if not (isinstance(c, dict) and c.get("email") == target_email)]
+removed_emails = [str(c.get("email") or "") for c in clients if match_client(c, target_id) and c.get("email")]
+new_clients = [c for c in clients if not match_client(c, target_id)]
 if len(new_clients) == len(clients):
-    emit({"ok": False, "error": f"Клиент '{target_email}' не найден"})
+    emit({"ok": False, "error": f"Клиент '{target_id}' не найден"})
 elif len(new_clients) == 0:
     emit({"ok": False, "error": "Нельзя удалить последнего единственного клиента"})
 else:
     settings["clients"] = new_clients
     save_settings()
-    if cur.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='client_traffics'").fetchone():
-        cur.execute("DELETE FROM client_traffics WHERE inbound_id = ? AND email = ?", (inbound_id, target_email))
+    if removed_emails and cur.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='client_traffics'").fetchone():
+        for rem_em in removed_emails:
+            cur.execute("DELETE FROM client_traffics WHERE inbound_id = ? AND email = ?", (inbound_id, rem_em))
     conn.commit()
     emit({"ok": True})
 """
-    return _run_xui_inbound_mutation(profile, mutation, args=[email], timeout=25)
+    return _run_xui_inbound_mutation(profile, mutation, args=[target], timeout=25)
 
 
 def toggle_client_on_server(profile: ServerProfile, email: str, enable: bool) -> Dict[str, Any]:
-    """Включает или временно отключает клиента на VPS без удаления UUID и статистики."""
-    if not email:
-        return {"ok": False, "error": "Не указано имя клиента"}
+    """Включает или временно отключает клиента на VPS (по email или UUID) без удаления UUID и статистики."""
+    target = (email or "").strip()
+    if not target:
+        return {"ok": False, "error": "Не указан идентификатор клиента"}
 
     mutation = r"""
-target_email = sys.argv[1]
+target_id = sys.argv[1]
 want_enable = sys.argv[2] == "1"
 clients = settings.get("clients") or []
+found_email = None
 found = False
 for c in clients:
-    if isinstance(c, dict) and c.get("email") == target_email:
+    if match_client(c, target_id):
         c["enable"] = want_enable
+        found_email = str(c.get("email") or "")
         found = True
         break
 if not found:
-    emit({"ok": False, "error": f"Клиент '{target_email}' не найден"})
+    emit({"ok": False, "error": f"Клиент '{target_id}' не найден"})
 else:
     save_settings()
-    if cur.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='client_traffics'").fetchone():
-        cur.execute("UPDATE client_traffics SET enable = ? WHERE inbound_id = ? AND email = ?", (1 if want_enable else 0, inbound_id, target_email))
+    if found_email and cur.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='client_traffics'").fetchone():
+        cur.execute("UPDATE client_traffics SET enable = ? WHERE inbound_id = ? AND email = ?", (1 if want_enable else 0, inbound_id, found_email))
     conn.commit()
-    emit({"ok": True, "email": target_email, "enable": want_enable})
+    emit({"ok": True, "email": found_email or target_id, "enable": want_enable})
 """
-    return _run_xui_inbound_mutation(profile, mutation, args=[email, "1" if enable else "0"], timeout=25)
+    return _run_xui_inbound_mutation(profile, mutation, args=[target, "1" if enable else "0"], timeout=25)
 
 
 def update_client_limits_on_server(
@@ -914,21 +872,41 @@ def update_client_limits_on_server(
     after_first: bool = False,
 ) -> Dict[str, Any]:
     """Обновляет квоту трафика (GB), срок (фиксированный или отложенный при after_first) и лимит IP."""
-    if not email:
-        return {"ok": False, "error": "Не указано имя клиента"}
-    if isinstance(total_gb, bool) or not math.isfinite(float(total_gb)) or float(total_gb) < 0:
-        return {"ok": False, "error": "Квота трафика (GB) должна быть конечным неотрицательным числом"}
-    if isinstance(days_valid, bool) or int(days_valid) < 0:
-        return {"ok": False, "error": "Срок действия (дней) не может быть отрицательным"}
-    if isinstance(limit_ip, bool) or int(limit_ip) < 0:
-        return {"ok": False, "error": "Лимит устройств / IP не может быть отрицательным"}
+    target = (email or "").strip()
+    if not target:
+        return {"ok": False, "error": "Не указан идентификатор клиента"}
 
-    total_bytes = int(round(float(total_gb) * (1024 ** 3)))
-    days_int = int(days_valid)
-    ip_int = int(limit_ip)
+    if isinstance(total_gb, bool):
+        return {"ok": False, "error": "Квота трафика (GB) должна быть числом"}
+    try:
+        gb_val = float(total_gb)
+    except (TypeError, ValueError, OverflowError):
+        return {"ok": False, "error": "Некорректное значение квоты трафика (GB)"}
+    if not math.isfinite(gb_val) or gb_val < 0 or gb_val > 1048576:
+        return {"ok": False, "error": "Квота трафика (GB) должна быть в пределах от 0 до 1048576"}
+
+    if isinstance(days_valid, bool) or (isinstance(days_valid, float) and not days_valid.is_integer()):
+        return {"ok": False, "error": "Срок действия (дней) должен быть целым неотрицательным числом"}
+    try:
+        days_int = int(days_valid) if isinstance(days_valid, (int, float)) else int(str(days_valid).strip())
+    except (TypeError, ValueError, OverflowError):
+        return {"ok": False, "error": "Срок действия (дней) должен быть целым числом"}
+    if days_int < 0 or days_int > 36500:
+        return {"ok": False, "error": "Срок действия (дней) должен быть в пределах от 0 до 36500"}
+
+    if isinstance(limit_ip, bool) or (isinstance(limit_ip, float) and not limit_ip.is_integer()):
+        return {"ok": False, "error": "Лимит устройств / IP должен быть целым неотрицательным числом"}
+    try:
+        ip_int = int(limit_ip) if isinstance(limit_ip, (int, float)) else int(str(limit_ip).strip())
+    except (TypeError, ValueError, OverflowError):
+        return {"ok": False, "error": "Лимит устройств / IP должен быть целым числом"}
+    if ip_int < 0 or ip_int > 10000:
+        return {"ok": False, "error": "Лимит устройств / IP должен быть в пределах от 0 до 10000"}
+
+    total_bytes = int(round(gb_val * (1024 ** 3)))
 
     mutation = r"""
-target_email = sys.argv[1]
+target_id = sys.argv[1]
 total_bytes = int(sys.argv[2])
 days_int = int(sys.argv[3])
 ip_int = int(sys.argv[4])
@@ -939,30 +917,32 @@ else:
     expiry_ms = 0
 
 clients = settings.get("clients") or []
+found_email = None
 found = False
 for c in clients:
-    if isinstance(c, dict) and c.get("email") == target_email:
+    if match_client(c, target_id):
         c["totalGB"] = total_bytes
         c["expiryTime"] = expiry_ms
         c["limitIp"] = ip_int
+        found_email = str(c.get("email") or "")
         found = True
         break
 if not found:
-    emit({"ok": False, "error": f"Клиент '{target_email}' не найден"})
+    emit({"ok": False, "error": f"Клиент '{target_id}' не найден"})
 else:
     save_settings()
-    if cur.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='client_traffics'").fetchone():
+    if found_email and cur.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='client_traffics'").fetchone():
         cur.execute(
             "UPDATE client_traffics SET total = ?, expiry_time = ? WHERE inbound_id = ? AND email = ?",
-            (total_bytes, expiry_ms, inbound_id, target_email),
+            (total_bytes, expiry_ms, inbound_id, found_email),
         )
     conn.commit()
-    emit({"ok": True, "email": target_email, "totalGB": total_bytes, "expiryTime": expiry_ms, "limitIp": ip_int})
+    emit({"ok": True, "email": found_email or target_id, "totalGB": total_bytes, "expiryTime": expiry_ms, "limitIp": ip_int})
 """
     return _run_xui_inbound_mutation(
         profile,
         mutation,
-        args=[email, str(total_bytes), str(days_int), str(ip_int), "1" if after_first else "0"],
+        args=[target, str(total_bytes), str(days_int), str(ip_int), "1" if after_first else "0"],
         timeout=25,
     )
 
@@ -973,6 +953,8 @@ def update_reality_settings_on_server(
     regenerate_sid: bool = False,
 ) -> Dict[str, Any]:
     """Обновляет uTLS fingerprint и/или перегенерирует основной shortId для VLESS-REALITY inbound."""
+    if fingerprint is not None and not isinstance(fingerprint, str):
+        return {"ok": False, "error": "Параметр fingerprint должен быть строкой."}
     clean_fp = (fingerprint or "").strip().lower()
     if clean_fp and clean_fp not in ALLOWED_FINGERPRINTS:
         return {"ok": False, "error": f"Недопустимый fingerprint: {clean_fp}"}
@@ -1020,15 +1002,8 @@ emit({"ok": True, "sniffing": new_sn})
 
 def set_ru_policy_on_server(profile: ServerProfile, block_ru: bool) -> Dict[str, Any]:
     """Включает или отключает серверную блокировку Рунета (раздельными правилами ИЛИ: домены + geoip:ru) и IPIfNonMatch."""
-    py_code = r"""
-import json, os, sqlite3, subprocess, sys
-
+    mutation = r"""
 block_ru = sys.argv[1] == "1"
-db_path = "/etc/x-ui/x-ui.db"
-if not os.path.exists(db_path):
-    print(json.dumps({"ok": False, "error": "База x-ui.db не найдена"}))
-    sys.exit(0)
-
 DEFAULT_TPL = {
     "api": {"services": ["HandlerService", "LoggerService", "StatsService", "RoutingService"], "tag": "api"},
     "inbounds": [{"listen": "127.0.0.1", "port": 62789, "protocol": "tunnel", "settings": {"rewriteAddress": "127.0.0.1"}, "tag": "api"}],
@@ -1038,77 +1013,59 @@ DEFAULT_TPL = {
     "routing": {"domainStrategy": "IPIfNonMatch", "rules": [{"inboundTag": ["api"], "outboundTag": "api", "type": "field"}, {"ip": ["geoip:private"], "outboundTag": "blocked", "type": "field"}, {"outboundTag": "blocked", "protocol": ["bittorrent"], "type": "field"}]},
     "stats": {},
 }
+row = cur.execute("SELECT id, value FROM settings WHERE key='xrayTemplateConfig' ORDER BY id ASC LIMIT 1").fetchone()
+tpl = safe_json_loads(row[1], "xrayTemplateConfig") if (row and row[1] and row[1].strip()) else dict(DEFAULT_TPL)
+routing = tpl.setdefault("routing", {})
+if block_ru and (routing.get("domainStrategy") in (None, "", "AsIs")):
+    routing["domainStrategy"] = "IPIfNonMatch"
 
-was_active = subprocess.run(["systemctl", "is-active", "x-ui"], capture_output=True, text=True).stdout.strip() == "active"
-subprocess.run(["systemctl", "stop", "x-ui"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-conn = None
-out_payload = None
-try:
-    conn = sqlite3.connect(db_path)
-    cur = conn.cursor()
-    row = cur.execute("SELECT id, value FROM settings WHERE key='xrayTemplateConfig' ORDER BY id ASC LIMIT 1").fetchone()
-    tpl = json.loads(row[1]) if (row and row[1] and row[1].strip()) else dict(DEFAULT_TPL)
-    routing = tpl.setdefault("routing", {})
-    if block_ru and (routing.get("domainStrategy") in (None, "", "AsIs")):
-        routing["domainStrategy"] = "IPIfNonMatch"
-
-    def _is_ru_rule(r):
-        if not isinstance(r, dict):
-            return False
-        if r.get("ruleTag") == "block russia":
-            return True
-        if r.get("outboundTag") == "blocked":
-            ips = r.get("ip") or []
-            doms = r.get("domain") or []
-            if "geoip:ru" in ips or "domain:ru" in doms:
-                return True
+def _is_ru_rule(r):
+    if not isinstance(r, dict):
         return False
+    if r.get("ruleTag") == "block russia":
+        return True
+    if r.get("outboundTag") == "blocked":
+        ips = r.get("ip") or []
+        doms = r.get("domain") or []
+        if "geoip:ru" in ips or "domain:ru" in doms:
+            return True
+    return False
 
-    rules = [r for r in (routing.get("rules") or []) if not _is_ru_rule(r)]
-    if block_ru:
-        # Два отдельных правила в Xray (OR): сначала суффиксы доменов РФ (ловит и домены за зарубежным CDN вроде dtf.ru), затем geoip:ru
-        ru_rules = [
-            {
-                "type": "field",
-                "domain": ["domain:ru", "domain:su", "domain:xn--p1ai"],
-                "outboundTag": "blocked",
-                "ruleTag": "block russia",
-            },
-            {
-                "type": "field",
-                "ip": ["geoip:ru"],
-                "outboundTag": "blocked",
-                "ruleTag": "block russia",
-            },
-        ]
-        idx = 0
-        for i, r in enumerate(rules):
-            if isinstance(r, dict) and "api" in (r.get("inboundTag") or []):
-                idx = i + 1
-                break
-        for offset, rr in enumerate(ru_rules):
-            rules.insert(idx + offset, rr)
+rules = [r for r in (routing.get("rules") or []) if not _is_ru_rule(r)]
+if block_ru:
+    # Два отдельных правила в Xray (OR): сначала суффиксы доменов РФ (ловит и домены за зарубежным CDN вроде dtf.ru), затем geoip:ru
+    ru_rules = [
+        {
+            "type": "field",
+            "domain": ["domain:ru", "domain:su", "domain:xn--p1ai"],
+            "outboundTag": "blocked",
+            "ruleTag": "block russia",
+        },
+        {
+            "type": "field",
+            "ip": ["geoip:ru"],
+            "outboundTag": "blocked",
+            "ruleTag": "block russia",
+        },
+    ]
+    idx = 0
+    for i, r in enumerate(rules):
+        if isinstance(r, dict) and "api" in (r.get("inboundTag") or []):
+            idx = i + 1
+            break
+    for offset, rr in enumerate(ru_rules):
+        rules.insert(idx + offset, rr)
 
-    routing["rules"] = rules
-    val_json = json.dumps(tpl, ensure_ascii=False, indent=2)
-    if row:
-        cur.execute("UPDATE settings SET value=? WHERE id=?", (val_json, row[0]))
-    else:
-        cur.execute("INSERT INTO settings (key, value) VALUES ('xrayTemplateConfig', ?)", (val_json,))
-    conn.commit()
-    out_payload = {"ok": True, "ru_policy": "block" if block_ru else "allow", "domain_strategy": routing.get("domainStrategy", "AsIs")}
-finally:
-    if conn is not None:
-        conn.close()
-    if was_active:
-        sr = subprocess.run(["systemctl", "start", "x-ui"], capture_output=True, text=True)
-        is_act = subprocess.run(["systemctl", "is-active", "x-ui"], capture_output=True, text=True).stdout.strip() == "active"
-        if not is_act and (out_payload is None or out_payload.get("ok")):
-            err_txt = (sr.stderr or sr.stdout or "").strip()
-            out_payload = {"ok": False, "error": f"Служба x-ui не запустилась после изменения политики РФ: {err_txt or 'проверьте логи'}"}
-
-print(json.dumps(out_payload or {"ok": False, "error": "Неизвестная ошибка"}, ensure_ascii=False))
+routing["rules"] = rules
+val_json = json.dumps(tpl, ensure_ascii=False, indent=2)
+if row:
+    cur.execute("UPDATE settings SET value=? WHERE id=?", (val_json, row[0]))
+else:
+    cur.execute("INSERT INTO settings (key, value) VALUES ('xrayTemplateConfig', ?)", (val_json,))
+conn.commit()
+emit({"ok": True, "ru_policy": "block" if block_ru else "allow", "domain_strategy": routing.get("domainStrategy", "AsIs")})
 """
+    py_code = build_xui_mutation_script(mutation, need_inbound=False)
     parsed = _run_vps_json(profile, py_code, args=["1" if block_ru else "0"], timeout=25)
     if parsed.get("ok"):
         profile.ru_policy = parsed["ru_policy"]
@@ -1117,18 +1074,26 @@ print(json.dumps(out_payload or {"ok": False, "error": "Неизвестная �
 
 
 def restart_xui_on_server(profile: ServerProfile) -> Dict[str, Any]:
-    """Перезапускает службу x-ui на VPS и проверяет статус активности."""
-    py_code = r"""
-import json, subprocess, time
+    """Перезапускает службу x-ui на VPS и проверяет активность и x-ui, и xray."""
+    py_code = REMOTE_XUI_COMMON_PY + r"""
 subprocess.run(["systemctl", "restart", "x-ui"], check=False)
-time.sleep(1.0)
+time.sleep(0.8)
 xui_st = subprocess.run(["systemctl", "is-active", "x-ui"], capture_output=True, text=True).stdout.strip()
 xray_ok = subprocess.run(["pgrep", "-f", "xray"], capture_output=True, text=True).returncode == 0
-print(json.dumps({"ok": xui_st == "active", "xui_status": xui_st, "xray_active": xray_ok}))
+ok = (xui_st == "active" and xray_ok)
+err = ""
+if xui_st != "active":
+    err = f"После перезапуска статус x-ui: {xui_st or 'unknown'}"
+elif not xray_ok:
+    err = "Служба x-ui активна, но процесс xray не запущен (проверьте конфигурацию и журнал)."
+out = {"ok": ok, "xui_status": xui_st, "xray_active": xray_ok}
+if err:
+    out["error"] = err
+print(json.dumps(out, ensure_ascii=False))
 """
     res = _run_vps_json(profile, py_code, timeout=25)
     if res.get("ok"):
-        res["message"] = "Служба x-ui перезапущена и активна."
+        res["message"] = "Служба x-ui и процесс xray перезапущены и активны."
     elif "error" not in res:
         res["error"] = f"После перезапуска статус x-ui: {res.get('xui_status', 'unknown')}"
     return res
@@ -1141,10 +1106,14 @@ def fetch_server_logs(profile: ServerProfile, lines: int = 80) -> Dict[str, Any]
 import json, os, subprocess, sys
 
 n = int(sys.argv[1])
-j_out = subprocess.run(
+jr = subprocess.run(
     ["journalctl", "-u", "x-ui", "-n", str(n), "--no-pager"],
     capture_output=True, text=True, errors="ignore"
-).stdout
+)
+j_out = jr.stdout or ""
+j_err = (jr.stderr or "").strip()
+if jr.returncode != 0 and j_err:
+    j_out = (j_out + f"\n[journalctl stderr]: {j_err}").strip()
 
 xray_err = ""
 for cand in ("/usr/local/x-ui/error.log", "/var/log/x-ui/error.log", "/var/log/xray/error.log"):
@@ -1156,7 +1125,10 @@ for cand in ("/usr/local/x-ui/error.log", "/var/log/x-ui/error.log", "/var/log/x
         except Exception:
             pass
 
-print(json.dumps({"ok": True, "journal": j_out, "xray_error_log": xray_err}, ensure_ascii=False))
+if jr.returncode != 0 and not j_out and not xray_err:
+    print(json.dumps({"ok": False, "error": j_err or f"journalctl завершился с кодом {jr.returncode}", "journal": j_out, "xray_error_log": xray_err}, ensure_ascii=False))
+else:
+    print(json.dumps({"ok": True, "journal": j_out, "xray_error_log": xray_err, "journal_error": j_err}, ensure_ascii=False))
 """
     return _run_vps_json(profile, py_code, args=[str(line_count)], timeout=20)
 
@@ -1181,6 +1153,10 @@ def switch_donor_for_server(profile: ServerProfile, new_donor: str, force: bool 
         if scan_res.http_status in (301, 302, 307, 308):
             loc = f" ({scan_res.redirect_location})" if scan_res.redirect_location else ""
             return {"ok": False, "error": f"Донор отвечает редиректом HTTP {scan_res.http_status}{loc} — выберите прямой домен."}
+        if scan_res.http_status >= 400:
+            return {"ok": False, "error": f"Донор отвечает ошибкой HTTP {scan_res.http_status} — выберите рабочий домен."}
+        if scan_res.score < 60:
+            return {"ok": False, "error": f"Низкий скоринг пригодности донора ({scan_res.score}/100 баллов)."}
 
     eff_key = _resolve_effective_ssh_key(profile)
     cfg = RadarConfig()
@@ -1188,7 +1164,7 @@ def switch_donor_for_server(profile: ServerProfile, new_donor: str, force: bool 
     cfg.vps_port = int(profile.vps_port)
     cfg.ssh_port = int(profile.ssh_port)
     cfg.ssh_user = profile.ssh_user
-    cfg.ssh_key = eff_key or profile.ssh_key
+    cfg.ssh_key = profile.ssh_key or eff_key
     cfg.active_donor = profile.active_donor
 
     ok, msg, creds = apply_donor_on_server(cfg, clean_donor)
@@ -1237,21 +1213,48 @@ else:
     fd, tmp_path = tempfile.mkstemp(prefix="rcc_bkp_", suffix=".db", dir="/tmp")
     os.close(fd)
     os.chmod(tmp_path, 0o600)
-    src = sqlite3.connect(src_path)
-    dst = sqlite3.connect(tmp_path)
+    src = None
+    dst = None
+    ok_bkp = False
+    err_msg = ""
     try:
+        src = sqlite3.connect(src_path, timeout=10.0)
+        dst = sqlite3.connect(tmp_path)
         src.backup(dst)
         dst.commit()
+        ok_bkp = True
+    except Exception as e:
+        err_msg = str(e)
     finally:
-        dst.close()
-        src.close()
-    print(json.dumps({"ok": True, "tmp_path": tmp_path}))
+        if dst is not None:
+            try:
+                dst.close()
+            except Exception:
+                pass
+        if src is not None:
+            try:
+                src.close()
+            except Exception:
+                pass
+        if not ok_bkp and os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
+    if ok_bkp:
+        print(json.dumps({"ok": True, "tmp_path": tmp_path}))
+    else:
+        print(json.dumps({"ok": False, "error": f"Ошибка создания консистентного снимка SQLite: {err_msg}"}))
 """
     snap_res = _run_vps_json(profile, snapshot_script, timeout=25)
-    remote_db_path = snap_res.get("tmp_path") if snap_res.get("ok") else "/etc/x-ui/x-ui.db"
-    if snap_res.get("needs_key"):
+    if not snap_res.get("ok") or not snap_res.get("tmp_path"):
         shutil.rmtree(dest_dir, ignore_errors=True)
-        return snap_res
+        return {
+            "ok": False,
+            "needs_key": bool(snap_res.get("needs_key", False)),
+            "error": snap_res.get("error") or "Сбой создания консистентного снимка x-ui.db на VPS (бэкап прерван).",
+        }
+    remote_db_path = str(snap_res["tmp_path"])
 
     scp_cmd = _scp_base_args(profile)
     db_target = str(dest_dir / "x-ui.db")
@@ -1343,20 +1346,52 @@ def list_server_backups(profile: ServerProfile, backups_root: Path) -> List[Dict
     return items
 
 
+def _verify_sqlite_xui_file(db_path: Path) -> Tuple[bool, str]:
+    """Локально проверяет целостность SQLite-файла (PRAGMA integrity_check) и наличие таблицы inbounds."""
+    conn = None
+    try:
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        row = conn.execute("PRAGMA integrity_check").fetchone()
+        if not row or str(row[0]).lower() != "ok":
+            return False, f"Повреждённая SQLite БД ({row[0] if row else 'no result'})"
+        has_inbounds = conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='inbounds'").fetchone()
+        if not has_inbounds:
+            return False, "В файле бэкапа отсутствует таблица inbounds (не похоже на базу 3x-ui)"
+        return True, ""
+    except Exception as e:
+        return False, f"Файл не является корректной базой SQLite: {e}"
+    finally:
+        if conn is not None:
+            conn.close()
+
+
 def restore_server_db(profile: ServerProfile, backup_folder: str, backups_root: Path) -> Dict[str, Any]:
-    """Безопасно восстанавливает x-ui.db на VPS из бэкапа, очищает WAL/SHM и запускает x-ui в finally."""
+    """Безопасно проверяет, восстанавливает x-ui.db на VPS из бэкапа, выставляет 0600 и проверяет x-ui/xray."""
     host, user, _ = _validated_profile_target(profile)
-    if not backup_folder:
-        return {"ok": False, "error": "Не указана папка бэкапа"}
+    clean_folder = (backup_folder or "").strip()
+    if not clean_folder or "/" in clean_folder or "\\" in clean_folder:
+        return {"ok": False, "error": "Недопустимое имя папки бэкапа"}
+
+    safe_prefix = f"{_safe_backup_slug(host)}_"
+    legacy_prefix = f"{host.replace('.', '_')}_"
+    if not (clean_folder.startswith(safe_prefix) or clean_folder.startswith(legacy_prefix)):
+        return {"ok": False, "error": "Выбранный бэкап принадлежит другому серверу и не может быть откатан на этот VPS."}
+
     try:
         base = backups_root.resolve()
-        db_file = (base / backup_folder / "x-ui.db").resolve()
+        db_file = (base / clean_folder / "x-ui.db").resolve()
         db_file.relative_to(base)
+        if db_file.parent.parent != base:
+            return {"ok": False, "error": "Недопустимый путь бэкапа"}
     except Exception:
         return {"ok": False, "error": "Недопустимый путь бэкапа"}
 
     if not db_file.is_file():
         return {"ok": False, "error": "Файл x-ui.db в выбранном бэкапе не найден"}
+
+    ok_local, err_local = _verify_sqlite_xui_file(db_file)
+    if not ok_local:
+        return {"ok": False, "error": f"Проверка целостности бэкапа не пройдена: {err_local}"}
 
     remote_tmp = f"/tmp/x-ui.restore.{secrets.token_hex(6)}.db"
     scp_cmd = _scp_base_args(profile)
@@ -1373,19 +1408,42 @@ def restore_server_db(profile: ServerProfile, backup_folder: str, backups_root: 
         needs_key = "Permission denied" in err
         return {"ok": False, "needs_key": needs_key, "error": err or "Ошибка загрузки файла на VPS"}
 
-    py_code = r"""
-import json, os, shutil, subprocess, sys, time
+    py_code = REMOTE_XUI_COMMON_PY + r"""
 src = sys.argv[1]
 dst = "/etc/x-ui/x-ui.db"
 if not os.path.exists(src):
     print(json.dumps({"ok": False, "error": "Временный файл восстановления не найден"}))
     sys.exit(0)
 
+# Проверяем целостность SQLite на VPS ДО остановки службы x-ui
+chk_conn = None
+try:
+    chk_conn = sqlite3.connect(f"file:{src}?mode=ro", uri=True)
+    chk_row = chk_conn.execute("PRAGMA integrity_check").fetchone()
+    if not chk_row or str(chk_row[0]).lower() != "ok":
+        raise ValueError(f"integrity_check={chk_row[0] if chk_row else 'fail'}")
+    if not chk_conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='inbounds'").fetchone():
+        raise ValueError("Отсутствует таблица inbounds")
+except Exception as chk_err:
+    try:
+        os.remove(src)
+    except OSError:
+        pass
+    print(json.dumps({"ok": False, "error": f"Загруженный бэкап повреждён ({chk_err}). Служба x-ui не останавливалась."}, ensure_ascii=False))
+    sys.exit(0)
+finally:
+    if chk_conn is not None:
+        try:
+            chk_conn.close()
+        except Exception:
+            pass
+
 out_payload = None
 try:
     subprocess.run(["systemctl", "stop", "x-ui"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     if os.path.exists(dst):
         shutil.copy2(dst, dst + ".pre-restore")
+        os.chmod(dst + ".pre-restore", 0o600)
     for sidecar in (dst + "-wal", dst + "-shm"):
         if os.path.exists(sidecar):
             try:
@@ -1393,23 +1451,26 @@ try:
             except OSError:
                 pass
     shutil.move(src, dst)
+    os.chmod(dst, 0o600)
+except Exception as e:
+    out_payload = {"ok": False, "error": f"Ошибка замены x-ui.db: {e}"}
 finally:
     if os.path.exists(src):
         try:
             os.remove(src)
         except OSError:
             pass
-    sr = subprocess.run(["systemctl", "start", "x-ui"], capture_output=True, text=True)
-    time.sleep(1.0)
-    st = subprocess.run(["systemctl", "is-active", "x-ui"], capture_output=True, text=True).stdout.strip()
-    if st == "active":
-        out_payload = {"ok": True, "xui_status": st, "message": "База x-ui.db восстановлена и панель перезапущена."}
-    else:
-        err_txt = (sr.stderr or sr.stdout or "").strip()
-        out_payload = {"ok": False, "xui_status": st, "error": f"Служба x-ui не запустилась после отката ({st}): {err_txt}"}
+    xui_act, xray_ok, err_txt = start_xui_and_verify()
+    if out_payload is None:
+        if not xui_act:
+            out_payload = {"ok": False, "xui_status": "inactive", "xray_active": xray_ok, "error": f"Служба x-ui не запустилась после отката: {err_txt}"}
+        elif not xray_ok:
+            out_payload = {"ok": False, "xui_status": "active", "xray_active": False, "error": "Служба x-ui запущена после отката, но процесс xray не стартовал."}
+        else:
+            out_payload = {"ok": True, "xui_status": "active", "xray_active": True, "message": "База x-ui.db проверена, восстановлена и панель перезапущена."}
 print(json.dumps(out_payload, ensure_ascii=False))
 """
-    return _run_vps_json(profile, py_code, args=[remote_tmp], timeout=30)
+    return _run_vps_json(profile, py_code, args=[remote_tmp], timeout=35)
 
 
 def probe_servers_tcp(servers: List[ServerProfile], timeout: float = 2.0) -> Dict[str, Dict[str, Any]]:

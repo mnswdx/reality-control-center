@@ -139,7 +139,7 @@ class VpsSentinel:
                 ssh_port=self.ssh_port,
             )
             owner_state, _ = tm._inspect_port_owner()
-            if owner_state == "foreign":
+            if owner_state in ("foreign", "other"):
                 return False, 0
         except Exception:
             pass
@@ -152,6 +152,10 @@ class VpsSentinel:
                 return True, int(resp.getcode())
         except urllib.error.HTTPError as e:
             code = int(e.code)
+            try:
+                e.close()
+            except Exception:
+                pass
             return code in (401, 403), code
         except Exception:
             return False, 0

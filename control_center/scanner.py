@@ -41,6 +41,17 @@ class DonorScanResult:
     error_message: str = ""
 
 
+_TARGET_CDN_HEADERS = {
+    "server",
+    "via",
+    "x-cdn",
+    "x-served-by",
+    "x-cache",
+    "x-cache-hits",
+    "x-proxy-cache",
+}
+
+
 class RealityScanner:
     """Многопоточный сканер для валидации доменов-доноров REALITY."""
 
@@ -50,33 +61,54 @@ class RealityScanner:
 
     @staticmethod
     def _detect_cdn_from_headers(headers_text: str) -> Tuple[bool, str]:
-        """Распознаёт CDN по стандартным HTTP-заголовкам ответа."""
-        if "cf-ray" in headers_text or "server: cloudflare" in headers_text or "cloudflare" in headers_text:
-            return True, "Cloudflare"
-        if "akamai" in headers_text or "x-akamai" in headers_text:
-            return True, "Akamai"
-        if "fastly" in headers_text or "x-served-by: cache-" in headers_text:
-            return True, "Fastly"
-        if "incap-ses" in headers_text or "visid_incap" in headers_text or "incapsula" in headers_text:
-            return True, "Incapsula"
-        if "x-vercel-id" in headers_text:
-            return True, "Vercel"
-        if "x-nf-request-id" in headers_text:
-            return True, "Netlify"
-        if (
-            "server: amazon" in headers_text
-            or "cloudfront" in headers_text
-            or "x-amz-cf-pop" in headers_text
-            or "x-amz-cf-id" in headers_text
-        ):
-            return True, "CloudFront"
-        if "x-sucuri-id" in headers_text:
-            return True, "Sucuri"
-        if "varnish" in headers_text or "x-varnish" in headers_text:
-            return True, "Varnish CDN"
-        for sig in KNOWN_CDN_HEADERS:
-            if sig in headers_text:
-                return True, sig
+        """Распознаёт CDN строго по целевым HTTP-заголовкам ответа (игнорируя CSP/Link и др.)."""
+        parsed_headers = []
+        for line in (headers_text or "").splitlines():
+            if ":" not in line:
+                continue
+            name, val = line.split(":", 1)
+            h_name = name.strip().lower()
+            h_val = val.strip().lower()
+            if h_name:
+                parsed_headers.append((h_name, h_val))
+
+        for h_name, h_val in parsed_headers:
+            if h_name in ("cf-ray", "cf-cache-status", "cf-request-id", "cf-worker", "cf-chl-out"):
+                return True, "Cloudflare"
+            if h_name in ("x-amz-cf-pop", "x-amz-cf-id"):
+                return True, "CloudFront"
+            if h_name in ("x-vercel-id", "x-vercel-cache"):
+                return True, "Vercel"
+            if h_name == "x-nf-request-id":
+                return True, "Netlify"
+            if h_name in ("x-sucuri-id", "x-sucuri-cache"):
+                return True, "Sucuri"
+            if h_name in ("x-akamai-transformed", "akamai-grn", "akamai-request-bc") or h_name.startswith("x-akamai"):
+                return True, "Akamai"
+            if h_name in ("x-fastly-request-id", "fastly-restarts") or h_name.startswith("x-fastly"):
+                return True, "Fastly"
+            if h_name == "x-varnish":
+                return True, "Varnish CDN"
+            if h_name == "incap-ses" or (h_name == "set-cookie" and ("visid_incap" in h_val or "incap_ses" in h_val)):
+                return True, "Incapsula"
+
+            if h_name in _TARGET_CDN_HEADERS:
+                if "cloudflare" in h_val:
+                    return True, "Cloudflare"
+                if "akamai" in h_val:
+                    return True, "Akamai"
+                if "fastly" in h_val or (h_name == "x-served-by" and "cache-" in h_val):
+                    return True, "Fastly"
+                if "incapsula" in h_val:
+                    return True, "Incapsula"
+                if "cloudfront" in h_val or (h_name == "server" and h_val.startswith("amazon")):
+                    return True, "CloudFront"
+                if "varnish" in h_val:
+                    return True, "Varnish CDN"
+                for sig in KNOWN_CDN_HEADERS:
+                    if sig in h_val:
+                        return True, sig
+
         return False, ""
 
     def _probe_http1_headers(self, ip: str, domain: str, existing_ssl: Optional[ssl.SSLSocket] = None) -> Tuple[bool, int, str, bool, str]:
@@ -150,13 +182,22 @@ class RealityScanner:
 
     def check_single_domain(self, domain: str) -> DonorScanResult:
         """Проводит глубокую проверку домена: DNS, TCP RTT, TLS 1.3, ALPN h2, сертификат и HTTP/1.1 CDN-заголовки."""
-        result = DonorScanResult(domain=domain)
+        clean_domain = (domain or "").strip()
+        result = DonorScanResult(domain=clean_domain)
+        if not clean_domain:
+            result.error_message = "Пустое имя домена"
+            result.verdict = "Некорректный домен"
+            return result
 
-        # 1. Разрешение DNS
+        # 1. Разрешение DNS (приоритет IPv4, но не падаем до AF_UNSPEC при IPv6-only без A-записи)
         try:
-            addr_info = socket.getaddrinfo(domain, 443, socket.AF_INET, socket.SOCK_STREAM)
+            addr_info = []
+            try:
+                addr_info = socket.getaddrinfo(clean_domain, 443, socket.AF_INET, socket.SOCK_STREAM)
+            except socket.gaierror:
+                addr_info = []
             if not addr_info:
-                addr_info = socket.getaddrinfo(domain, 443, socket.AF_UNSPEC, socket.SOCK_STREAM)
+                addr_info = socket.getaddrinfo(clean_domain, 443, socket.AF_UNSPEC, socket.SOCK_STREAM)
             if not addr_info:
                 result.error_message = "DNS: IP не найден"
                 result.verdict = "Не удалось разрешить IP-адрес"
@@ -323,6 +364,12 @@ class RealityScanner:
         if r.http_status in (301, 302, 307, 308):
             score -= 20
             reasons.append(f"HTTP {r.http_status} редирект (желателен домен без редиректа)")
+        elif r.http_status >= 500:
+            score -= 45
+            reasons.append(f"HTTP {r.http_status} серверная ошибка (непригоден для маскировки)")
+        elif r.http_status >= 400:
+            score -= 30
+            reasons.append(f"HTTP {r.http_status} ошибка клиента (не подходит для идеального донора)")
 
         score = max(0, min(100, score))
         r.score = score
@@ -333,18 +380,23 @@ class RealityScanner:
         elif not r.supports_tls13:
             r.grade = "RISKY"
             r.verdict = "Рискованный (только TLS 1.2, повышенный риск детекта ТСПУ)"
-        elif score >= 85 and r.http_status not in (301, 302, 307, 308):
+        elif r.http_status >= 500:
+            r.grade = "UNUSABLE"
+            r.verdict = f"Непригоден для REALITY (сервер отвечает HTTP {r.http_status})"
+        elif score >= 85 and r.http_status not in (301, 302, 307, 308) and r.http_status < 400:
             r.grade = "PERFECT"
             r.verdict = "Идеальный донор для REALITY (TLS 1.3 + h2, прямой узел)"
         elif score >= 65:
             r.grade = "GOOD"
             if r.http_status in (301, 302, 307, 308):
                 r.verdict = f"Подходит с оговоркой (редирект HTTP {r.http_status})"
+            elif r.http_status >= 400:
+                r.verdict = f"Подходит с оговоркой (ответ HTTP {r.http_status})"
             else:
                 r.verdict = "Хороший кандидат (подходит для боевого использования)"
         else:
             r.grade = "UNUSABLE"
-            r.verdict = "Низкие показатели стабильности"
+            r.verdict = f"Низкие показатели (HTTP {r.http_status})" if r.http_status >= 400 else "Низкие показатели стабильности"
 
     def scan_domain_list(self, domains: List[str]) -> List[DonorScanResult]:
         """Параллельное сканирование списка доменов в несколько потоков."""

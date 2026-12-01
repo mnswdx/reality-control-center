@@ -16,6 +16,7 @@ from control_center.config import (
     validate_vps_host,
 )
 from control_center.scanner import DonorScanResult, RealityScanner
+from control_center.xui_remote import build_xui_mutation_script
 
 
 def validate_donor_candidate(donor: str, timeout: float = 3.5) -> Tuple[bool, str, DonorScanResult]:
@@ -32,119 +33,60 @@ def validate_donor_candidate(donor: str, timeout: float = 3.5) -> Tuple[bool, st
     if res.http_status in (301, 302, 307, 308):
         loc = f" ({res.redirect_location})" if res.redirect_location else ""
         return False, f"Донор возвращает редирект HTTP {res.http_status}{loc}. Выберите домен с прямым ответом.", res
+    if res.http_status >= 400:
+        return False, f"Донор отвечает ошибкой HTTP {res.http_status}. Выберите рабочий домен с кодом 2xx.", res
     if res.score < 60:
         return False, f"Низкий скоринг пригодности ({res.score}/100 баллов).", res
     return True, "Донор прошёл все проверки и готов к применению", res
 
 
 def apply_donor_on_server(config: RadarConfig, new_donor: str) -> Tuple[bool, str, Dict[str, str]]:
-    """Безопасно обновляет /etc/x-ui/x-ui.db на VPS (с остановкой/проверкой запуска x-ui) и возвращает JSON."""
+    """Безопасно обновляет /etc/x-ui/x-ui.db на VPS (с остановкой/проверкой запуска x-ui и xray) и возвращает JSON."""
     clean_donor = validate_active_donor(new_donor)
     vps_ip = validate_vps_host(config.vps_ip)
     ssh_port = validate_port(config.ssh_port, 22, "ssh_port")
     ssh_user = validate_ssh_user(config.ssh_user)
 
+    mutation_body = r"""
+if "realitySettings" not in stream:
+    emit({"ok": False, "error": "Поле realitySettings отсутствует в stream_settings"})
+else:
+    new_sni = sys.argv[1]
+    r_set = stream["realitySettings"]
+    r_set["dest"] = f"{new_sni}:443"
+    if "target" in r_set:
+        r_set["target"] = f"{new_sni}:443"
+    r_set["serverNames"] = [new_sni]
+
+    save_stream()
+    conn.commit()
+
+    clients = settings.get("clients", [{}])
+    client = clients[0] if clients else {}
+    uid = client.get("id", "")
+    email = client.get("email") or "user"
+    flow = client.get("flow", "xtls-rprx-vision")
+    r_sub = r_set.get("settings") or {}
+    pub_key = derive_pbk(r_set, r_sub)
+    short_id = (r_set.get("shortIds") or [""])[0]
+    fp = r_sub.get("fingerprint") or "chrome"
+
+    emit({
+        "ok": True,
+        "uuid": uid,
+        "publicKey": pub_key,
+        "shortId": short_id,
+        "flow": flow,
+        "port": str(port),
+        "remark": remark or "Reality",
+        "email": email,
+        "fingerprint": fp,
+        "sni": new_sni,
+    })
+"""
+    py_script = build_xui_mutation_script(mutation_body, need_inbound=True)
     quoted_donor = shlex.quote(clean_donor)
-    remote_python_script = f"""python3 - {quoted_donor} << 'EOF'
-import glob, json, os, re, shutil, sqlite3, subprocess, sys
-
-db_path = "/etc/x-ui/x-ui.db"
-if not os.path.exists(db_path):
-    print(json.dumps({{"ok": False, "error": "База данных /etc/x-ui/x-ui.db не найдена"}}))
-    sys.exit(0)
-
-def find_xray_bin():
-    cand = shutil.which("xray")
-    if cand and os.path.exists(cand):
-        return cand
-    for p in sorted(glob.glob("/usr/local/x-ui/bin/xray-*")) + ["/usr/local/x-ui/bin/xray", "/usr/local/bin/xray", "/usr/bin/xray"]:
-        if os.path.exists(p):
-            return p
-    return ""
-
-was_active = subprocess.run(["systemctl", "is-active", "x-ui"], capture_output=True, text=True).stdout.strip() == "active"
-subprocess.run(["systemctl", "stop", "x-ui"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-conn = None
-out_payload = None
-try:
-    conn = sqlite3.connect(db_path)
-    cur = conn.cursor()
-    rows = cur.execute("SELECT id, enable, stream_settings, settings, port, remark FROM inbounds WHERE protocol = 'vless' ORDER BY id ASC").fetchall()
-    best = None
-    best_key = None
-    for r in rows:
-        inb_id, enable, s_raw, set_raw, port, remark = r
-        try:
-            st_obj = json.loads(s_raw)
-        except Exception:
-            st_obj = {{}}
-        key = (0 if enable else 1, 0 if "realitySettings" in st_obj else 1, 0 if port == 443 else 1, inb_id)
-        if best is None or key < best_key:
-            best = (inb_id, st_obj, json.loads(set_raw), port, remark)
-            best_key = key
-
-    if not best:
-        out_payload = {{"ok": False, "error": "Активный Inbound VLESS-REALITY не найден в базе"}}
-    else:
-        inbound_id, stream, settings, port, remark = best
-        if "realitySettings" not in stream:
-            out_payload = {{"ok": False, "error": "Поле realitySettings отсутствует в stream_settings"}}
-        else:
-            new_sni = sys.argv[1]
-            r_set = stream["realitySettings"]
-            r_set["dest"] = f"{{new_sni}}:443"
-            if "target" in r_set:
-                r_set["target"] = f"{{new_sni}}:443"
-            r_set["serverNames"] = [new_sni]
-
-            cur.execute("UPDATE inbounds SET stream_settings = ? WHERE id = ?", (json.dumps(stream), inbound_id))
-            conn.commit()
-
-            clients = settings.get("clients", [{{}}])
-            client = clients[0] if clients else {{}}
-            uid = client.get("id", "")
-            email = client.get("email", "user")
-            flow = client.get("flow", "xtls-rprx-vision")
-            r_sub = r_set.get("settings") or {{}}
-            pub_key = r_sub.get("publicKey", "")
-            if not pub_key and r_set.get("privateKey"):
-                xb = find_xray_bin()
-                if xb:
-                    try:
-                        ko = subprocess.check_output([xb, "x25519", "-i", r_set["privateKey"]], text=True)
-                        km = re.search(r'(?:Public(?:\\s*key)?|Password)[^:]*:\\s*(\\S+)', ko, re.I)
-                        if km:
-                            pub_key = km.group(1)
-                    except Exception:
-                        pass
-            short_id = (r_set.get("shortIds") or [""])[0]
-            fp = r_sub.get("fingerprint") or "chrome"
-
-            out_payload = {{
-                "ok": True,
-                "uuid": uid,
-                "publicKey": pub_key,
-                "shortId": short_id,
-                "flow": flow,
-                "port": str(port),
-                "remark": remark or "Reality",
-                "email": email,
-                "fingerprint": fp,
-                "sni": new_sni,
-            }}
-finally:
-    if conn is not None:
-        conn.close()
-    if was_active:
-        start_res = subprocess.run(["systemctl", "start", "x-ui"], capture_output=True, text=True)
-        active_now = subprocess.run(["systemctl", "is-active", "x-ui"], capture_output=True, text=True).stdout.strip() == "active"
-        if not active_now and (out_payload is None or out_payload.get("ok")):
-            err_txt = (start_res.stderr or start_res.stdout or "").strip()
-            out_payload = {{"ok": False, "error": f"Служба x-ui не запустилась после правки: {{err_txt or 'проверьте логи'}}"}}
-if out_payload is None:
-    out_payload = {{"ok": False, "error": "Неизвестная ошибка при изменении x-ui.db"}}
-print(json.dumps(out_payload, ensure_ascii=False))
-EOF"""
+    remote_python_script = f"python3 - {quoted_donor} << 'EOF'\n{py_script}\nEOF"
 
     ssh_cmd = [
         "ssh",
