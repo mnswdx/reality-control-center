@@ -77,6 +77,153 @@ def match_client(client_obj, target):
     c_id = str(client_obj.get("id") or "")
     return (bool(c_email) and c_email == target) or (bool(c_id) and c_id == target)
 
+def table_exists(cur, table_name):
+    return bool(cur.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table_name,)).fetchone())
+
+def get_table_info(cur, table_name):
+    return cur.execute(f'PRAGMA table_info("{table_name}")').fetchall()
+
+def sync_client_v3_tables(cur, inbound_id, c_obj, overwrite_existing=True):
+    # Синхронизирует клиента с таблицами clients и client_inbounds (3x-ui v3.x), если они есть в БД.
+    if not isinstance(c_obj, dict) or not table_exists(cur, "clients"):
+        return
+    email = str(c_obj.get("email") or "").strip()
+    if not email:
+        return
+
+    now_ms = int(time.time() * 1000)
+    uid = str(c_obj.get("id") or "")
+    sub_id = str(c_obj.get("subId") or "")
+    flow = str(c_obj.get("flow") or "")
+    limit_ip = int(c_obj.get("limitIp") or 0)
+    total_gb = int(c_obj.get("totalGB") or 0)
+    expiry_time = int(c_obj.get("expiryTime") or 0)
+    enable = 1 if c_obj.get("enable", True) else 0
+    reset = int(c_obj.get("reset") or 0)
+
+    cols_info = get_table_info(cur, "clients")
+    col_names = {r[1] for r in cols_info}
+    row = cur.execute("SELECT id FROM clients WHERE email = ? LIMIT 1", (email,)).fetchone()
+    client_row_id = row[0] if row else None
+
+    if client_row_id is not None:
+        if overwrite_existing:
+            updates = {
+                "uuid": uid,
+                "flow": flow,
+                "limit_ip": limit_ip,
+                "total_gb": total_gb,
+                "expiry_time": expiry_time,
+                "enable": enable,
+                "reset": reset,
+                "updated_at": now_ms,
+            }
+            if sub_id:
+                updates["sub_id"] = sub_id
+            assigns = [(k, v) for k, v in updates.items() if k in col_names]
+            if assigns:
+                set_sql = ", ".join(f'"{k}" = ?' for k, _ in assigns)
+                cur.execute(
+                    f"UPDATE clients SET {set_sql} WHERE id = ?",
+                    [v for _, v in assigns] + [client_row_id],
+                )
+    else:
+        known = {
+            "email": email,
+            "sub_id": sub_id,
+            "uuid": uid,
+            "password": "",
+            "auth": "",
+            "flow": flow,
+            "security": "",
+            "reverse": "",
+            "limit_ip": limit_ip,
+            "limit_hwid": 0,
+            "total_gb": total_gb,
+            "expiry_time": expiry_time,
+            "enable": enable,
+            "tg_id": 0,
+            "group_name": "",
+            "comment": "",
+            "reset": reset,
+            "reset_day": 0,
+            "reset_weekday": 0,
+            "reset_max": 0,
+            "traffic_reset": "never",
+            "traffic_reset_day": 1,
+            "created_at": now_ms,
+            "updated_at": now_ms,
+            "sync_orphaned_at": 0,
+            "sync_orphaned_by": 0,
+            "wg_devices": "[]",
+            "wg_device_limit": 0,
+            "wg_private_key": "",
+            "wg_public_key": "",
+            "wg_allowed_ips": "",
+            "wg_pre_shared_key": "",
+            "wg_keep_alive": 0,
+            "wg_keep_alive_range": "",
+            "wg_forwarded_ports": "",
+            "secret": "",
+            "ad_tag": "",
+        }
+        ins_cols = []
+        ins_vals = []
+        for _cid, col_name, col_type, notnull, dflt_val, pk in cols_info:
+            if pk:
+                continue
+            if col_name in known:
+                ins_cols.append(col_name)
+                ins_vals.append(known[col_name])
+            elif notnull and dflt_val is None:
+                ctype_u = str(col_type or "").upper()
+                ins_cols.append(col_name)
+                ins_vals.append(0 if any(t in ctype_u for t in ("INT", "BOOL", "NUM", "REAL")) else "")
+        cols_sql = ", ".join(f'"{c}"' for c in ins_cols)
+        q_sql = ", ".join("?" for _ in ins_cols)
+        cur.execute(f"INSERT INTO clients ({cols_sql}) VALUES ({q_sql})", ins_vals)
+        client_row_id = cur.lastrowid
+
+    if client_row_id is not None and table_exists(cur, "client_inbounds"):
+        exists_link = cur.execute(
+            "SELECT 1 FROM client_inbounds WHERE client_id = ? AND inbound_id = ? LIMIT 1",
+            (client_row_id, inbound_id),
+        ).fetchone()
+        if not exists_link:
+            ci_cols_info = get_table_info(cur, "client_inbounds")
+            ci_cols = {r[1] for r in ci_cols_info}
+            ci_data = {"client_id": client_row_id, "inbound_id": inbound_id}
+            if "flow_override" in ci_cols:
+                ci_data["flow_override"] = ""
+            if "created_at" in ci_cols:
+                ci_data["created_at"] = now_ms
+            for _cid, cname, ctype, notnull, dflt_val, pk in ci_cols_info:
+                if pk or cname in ci_data or not (notnull and dflt_val is None):
+                    continue
+                ctype_u = str(ctype or "").upper()
+                ci_data[cname] = 0 if any(t in ctype_u for t in ("INT", "BOOL", "NUM", "REAL")) else ""
+            c_names = list(ci_data.keys())
+            cols_sql = ", ".join(f'"{c}"' for c in c_names)
+            q_sql = ", ".join("?" for _ in c_names)
+            cur.execute(f"INSERT INTO client_inbounds ({cols_sql}) VALUES ({q_sql})", [ci_data[c] for c in c_names])
+
+def delete_client_v3_tables(cur, inbound_id, email):
+    # Удаляет привязку к inbound (и саму запись, если других связей не осталось) в 3x-ui v3.x.
+    clean_em = str(email or "").strip()
+    if not clean_em or not table_exists(cur, "clients"):
+        return
+    row = cur.execute("SELECT id FROM clients WHERE email = ? LIMIT 1", (clean_em,)).fetchone()
+    if not row:
+        return
+    client_row_id = row[0]
+    if table_exists(cur, "client_inbounds"):
+        cur.execute("DELETE FROM client_inbounds WHERE client_id = ? AND inbound_id = ?", (client_row_id, inbound_id))
+        rem_cnt = cur.execute("SELECT COUNT(*) FROM client_inbounds WHERE client_id = ?", (client_row_id,)).fetchone()[0]
+        if rem_cnt == 0:
+            cur.execute("DELETE FROM clients WHERE id = ?", (client_row_id,))
+    else:
+        cur.execute("DELETE FROM clients WHERE id = ?", (client_row_id,))
+
 def start_xui_and_verify():
     sr = subprocess.run(["systemctl", "start", "x-ui"], capture_output=True, text=True)
     xui_act = False

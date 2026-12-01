@@ -568,7 +568,10 @@ if os.path.exists(db_path):
                 out["domain_strategy"] = routing_obj.get("domainStrategy") or "AsIs"
                 rules = routing_obj.get("rules") or []
                 has_block_ru = any(
-                    isinstance(r, dict) and (r.get("ruleTag") == "block russia" or (r.get("outboundTag") == "blocked" and "geoip:ru" in (r.get("ip") or [])))
+                    isinstance(r, dict) and (
+                        r.get("ruleTag") in ("block russia", "block russia domains")
+                        or (r.get("outboundTag") == "blocked" and ("geoip:ru" in (r.get("ip") or []) or "domain:ru" in (r.get("domain") or [])))
+                    )
                     for r in rules
                 )
                 out["ru_policy"] = "block" if has_block_ru else "allow"
@@ -611,27 +614,63 @@ if os.path.exists(db_path):
                 "sid": sid,
                 "fp": fp,
             }
-            for c in settings.get("clients") or []:
-                if not isinstance(c, dict):
-                    continue
+            v3_by_email = {}
+            v3_attached_rows = []
+            if table_exists(cur, "clients"):
+                c_cols = {r[1] for r in get_table_info(cur, "clients")}
+                sel_fields = [f for f in ("id", "email", "uuid", "sub_id", "flow", "limit_ip", "total_gb", "expiry_time", "enable") if f in c_cols]
+                if "email" in sel_fields:
+                    rows_v3 = cur.execute(f"SELECT {', '.join(sel_fields)} FROM clients").fetchall()
+                    attached_cids = set()
+                    if "id" in sel_fields and table_exists(cur, "client_inbounds"):
+                        attached_cids = {r[0] for r in cur.execute("SELECT client_id FROM client_inbounds WHERE inbound_id=?", (inb_id,)).fetchall()}
+                    for r_v3 in rows_v3:
+                        rec = dict(zip(sel_fields, r_v3))
+                        em_v3 = str(rec.get("email") or "").strip()
+                        if em_v3:
+                            v3_by_email[em_v3] = rec
+                            if rec.get("id") in attached_cids:
+                                v3_attached_rows.append(rec)
+
+            raw_clients = [c for c in (settings.get("clients") or []) if isinstance(c, dict)]
+            seen_emails = {str(c.get("email") or "").strip() for c in raw_clients if str(c.get("email") or "").strip()}
+            for rec in v3_attached_rows:
+                em_v3 = str(rec.get("email") or "").strip()
+                if em_v3 and em_v3 not in seen_emails and rec.get("uuid"):
+                    raw_clients.append({
+                        "id": str(rec.get("uuid") or ""),
+                        "email": em_v3,
+                        "subId": str(rec.get("sub_id") or ""),
+                        "enable": bool(rec.get("enable", True)),
+                        "limitIp": int(rec.get("limit_ip") or 0),
+                        "totalGB": int(rec.get("total_gb") or 0),
+                        "expiryTime": int(rec.get("expiry_time") or 0),
+                        "flow": rec.get("flow") or "xtls-rprx-vision",
+                    })
+                    seen_emails.add(em_v3)
+
+            for c in raw_clients:
                 email = str(c.get("email") or "").strip()
-                uid = str(c.get("id") or "")
-                flow = c.get("flow") or "xtls-rprx-vision"
-                stat = traffics.get(email, {"up": 0, "down": 0, "enable": bool(c.get("enable", True)), "expiry_time": 0, "total": 0}) if email else {"up": 0, "down": 0, "enable": bool(c.get("enable", True)), "expiry_time": 0, "total": 0}
-                c_exp = int(c.get("expiryTime") or 0)
+                v3_rec = v3_by_email.get(email) if email else None
+                uid = str(c.get("id") or (v3_rec.get("uuid") if v3_rec else "") or "")
+                flow = c.get("flow") or (v3_rec.get("flow") if v3_rec else "") or "xtls-rprx-vision"
+                v3_en = bool(v3_rec.get("enable", True)) if (v3_rec and "enable" in v3_rec) else True
+                base_en = bool(c.get("enable", True)) and v3_en
+                stat = traffics.get(email, {"up": 0, "down": 0, "enable": base_en, "expiry_time": 0, "total": 0}) if email else {"up": 0, "down": 0, "enable": base_en, "expiry_time": 0, "total": 0}
+                c_exp = int(c.get("expiryTime") or (v3_rec.get("expiry_time") if v3_rec else 0) or 0)
                 st_exp = int(stat.get("expiry_time") or 0)
                 eff_exp = st_exp if st_exp > 0 else (c_exp if c_exp != 0 else st_exp)
-                c_tot = int(c.get("totalGB") or 0)
+                c_tot = int(c.get("totalGB") or (v3_rec.get("total_gb") if v3_rec else 0) or 0)
                 st_tot = int(stat.get("total") or 0)
                 eff_tot = c_tot if c_tot > 0 else st_tot
                 out["clients"].append({
                     "id": uid,
                     "email": email,
-                    "subId": c.get("subId") or "",
-                    "enable": bool(c.get("enable", True)) and stat["enable"],
+                    "subId": c.get("subId") or (v3_rec.get("sub_id") if v3_rec else "") or "",
+                    "enable": base_en and stat["enable"],
                     "up": stat["up"],
                     "down": stat["down"],
-                    "limitIp": int(c.get("limitIp") or 0),
+                    "limitIp": int(c.get("limitIp") or (v3_rec.get("limit_ip") if v3_rec else 0) or 0),
                     "totalGB": eff_tot,
                     "expiryTime": eff_exp,
                     "flow": flow,
@@ -752,7 +791,7 @@ if any(isinstance(c, dict) and c.get("email") == client_name for c in clients):
 else:
     new_uuid = str(uuid.uuid4())
     new_sub = secrets.token_hex(8)
-    clients.append({
+    new_client_obj = {
         "id": new_uuid,
         "flow": "xtls-rprx-vision",
         "email": client_name,
@@ -763,7 +802,8 @@ else:
         "tgId": "",
         "subId": new_sub,
         "reset": 0,
-    })
+    }
+    clients.append(new_client_obj)
     save_settings()
     if cur.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='client_traffics'").fetchone():
         existing_tr = cur.execute(
@@ -781,6 +821,9 @@ else:
                 "VALUES (?, 1, ?, 0, 0, 0, 0, 0)",
                 (inbound_id, client_name),
             )
+    sync_client_v3_tables(cur, inbound_id, new_client_obj, overwrite_existing=True)
+    for other_c in clients[:-1]:
+        sync_client_v3_tables(cur, inbound_id, other_c, overwrite_existing=False)
     conn.commit()
 
     r_set = stream.get("realitySettings") or {}
@@ -844,6 +887,8 @@ else:
     if removed_emails and cur.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='client_traffics'").fetchone():
         for rem_em in removed_emails:
             cur.execute("DELETE FROM client_traffics WHERE inbound_id = ? AND email = ?", (inbound_id, rem_em))
+    for rem_em in removed_emails:
+        delete_client_v3_tables(cur, inbound_id, rem_em)
     conn.commit()
     emit({"ok": True})
 """
@@ -861,19 +906,20 @@ target_id = sys.argv[1]
 want_enable = sys.argv[2] == "1"
 clients = settings.get("clients") or []
 found_email = None
-found = False
+target_c = None
 for c in clients:
     if match_client(c, target_id):
         c["enable"] = want_enable
         found_email = str(c.get("email") or "")
-        found = True
+        target_c = c
         break
-if not found:
+if target_c is None:
     emit({"ok": False, "error": f"Клиент '{target_id}' не найден"})
 else:
     save_settings()
     if found_email and cur.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='client_traffics'").fetchone():
         cur.execute("UPDATE client_traffics SET enable = ? WHERE inbound_id = ? AND email = ?", (1 if want_enable else 0, inbound_id, found_email))
+    sync_client_v3_tables(cur, inbound_id, target_c, overwrite_existing=True)
     conn.commit()
     emit({"ok": True, "email": found_email or target_id, "enable": want_enable})
 """
@@ -935,16 +981,16 @@ else:
 
 clients = settings.get("clients") or []
 found_email = None
-found = False
+target_c = None
 for c in clients:
     if match_client(c, target_id):
         c["totalGB"] = total_bytes
         c["expiryTime"] = expiry_ms
         c["limitIp"] = ip_int
         found_email = str(c.get("email") or "")
-        found = True
+        target_c = c
         break
-if not found:
+if target_c is None:
     emit({"ok": False, "error": f"Клиент '{target_id}' не найден"})
 else:
     save_settings()
@@ -953,6 +999,7 @@ else:
             "UPDATE client_traffics SET total = ?, expiry_time = ? WHERE inbound_id = ? AND email = ?",
             (total_bytes, expiry_ms, inbound_id, found_email),
         )
+    sync_client_v3_tables(cur, inbound_id, target_c, overwrite_existing=True)
     conn.commit()
     emit({"ok": True, "email": found_email or target_id, "totalGB": total_bytes, "expiryTime": expiry_ms, "limitIp": ip_int})
 """
@@ -974,13 +1021,13 @@ def reset_client_traffic_on_server(profile: ServerProfile, email: str) -> Dict[s
 target_id = sys.argv[1]
 clients = settings.get("clients") or []
 found_email = None
-found = False
+target_c = None
 for c in clients:
     if match_client(c, target_id):
         found_email = str(c.get("email") or "")
-        found = True
+        target_c = c
         break
-if not found:
+if target_c is None:
     emit({"ok": False, "error": f"Клиент '{target_id}' не найден"})
 else:
     if found_email and cur.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='client_traffics'").fetchone():
@@ -988,6 +1035,7 @@ else:
             "UPDATE client_traffics SET up = 0, down = 0 WHERE inbound_id = ? AND email = ?",
             (inbound_id, found_email),
         )
+    sync_client_v3_tables(cur, inbound_id, target_c, overwrite_existing=False)
     conn.commit()
     emit({"ok": True, "email": found_email or target_id, "up": 0, "down": 0})
 """
@@ -1069,7 +1117,7 @@ if block_ru and (routing.get("domainStrategy") in (None, "", "AsIs")):
 def _is_ru_rule(r):
     if not isinstance(r, dict):
         return False
-    if r.get("ruleTag") == "block russia":
+    if r.get("ruleTag") in ("block russia", "block russia domains"):
         return True
     if r.get("outboundTag") == "blocked":
         ips = r.get("ip") or []
@@ -1080,13 +1128,14 @@ def _is_ru_rule(r):
 
 rules = [r for r in (routing.get("rules") or []) if not _is_ru_rule(r)]
 if block_ru:
-    # Два отдельных правила в Xray (OR): сначала суффиксы доменов РФ (ловит и домены за зарубежным CDN вроде dtf.ru), затем geoip:ru
+    # Два отдельных правила в Xray (OR) с уникальными ruleTag (Xray v26+ запрещает дубликат ruleTag):
+    # сначала суффиксы доменов РФ (ловит и домены за зарубежным CDN вроде dtf.ru), затем geoip:ru
     ru_rules = [
         {
             "type": "field",
             "domain": ["domain:ru", "domain:su", "domain:xn--p1ai"],
             "outboundTag": "blocked",
-            "ruleTag": "block russia",
+            "ruleTag": "block russia domains",
         },
         {
             "type": "field",

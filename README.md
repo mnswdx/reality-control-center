@@ -1,6 +1,6 @@
 # 🎛️ Reality Control Center
 
-[![Version: v1.5.5](https://img.shields.io/badge/Version-v1.5.5-brightgreen.svg)](https://github.com/mnswdx/reality-control-center)
+[![Version: v1.5.6](https://img.shields.io/badge/Version-v1.5.6-brightgreen.svg)](https://github.com/mnswdx/reality-control-center)
 [![License: Unlicense](https://img.shields.io/badge/License-Unlicense-blue.svg)](LICENSE)
 [![Python: 3.10+](https://img.shields.io/badge/Python-3.10+-yellow.svg)]()
 [![Platform: Windows | Linux | macOS](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS-blue.svg)]()
@@ -224,6 +224,14 @@ reality-control-center/
 python -m compileall -q app.py control_center tests
 python -W default tests/test_control_center.py
 ```
+
+<details>
+<summary><b>Что нового в v1.5.6</b></summary>
+
+- **Совместимость с `3x-ui v3.x` (`clients` и `client_inbounds`):** добавлена автоматическая синхронизация клиентов с таблицами `clients` и `client_inbounds` при создании, переключении, изменении лимитов, сбросе трафика, удалении и импорте, чтобы клиенты отображались на странице «Клиенты» в новых версиях `3x-ui` (с сохранением совместимости со старыми версиями `3x-ui v2.x`).
+- **Совместимость с `Xray v26+` (`duplicate ruleTag`):** разделены теги правил блокировки РФ (`"block russia domains"` и `"block russia"`), чтобы исключить падение Xray при применении политики РФ.
+
+</details>
 
 <details>
 <summary><b>Что нового в v1.5.5</b></summary>

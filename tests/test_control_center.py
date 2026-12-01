@@ -56,7 +56,7 @@ class TestStaticAndVersions(unittest.TestCase):
             ast.parse(pf.read_text(encoding="utf-8"), filename=str(pf))
 
     def test_version_consistency(self) -> None:
-        self.assertEqual(control_center.__version__, "1.5.5")
+        self.assertEqual(control_center.__version__, "1.5.6")
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
         self.assertIn(f"v{control_center.__version__}", readme)
         html_raw = (ROOT / "control_center" / "static" / "index.html").read_text(encoding="utf-8")
@@ -1143,6 +1143,178 @@ finally:
         vps_src = (ROOT / "control_center" / "vps_ops.py").read_text(encoding="utf-8")
         self.assertIn("Start-Sleep -Seconds 2", vps_src)
         self.assertIn("journalctl stderr", vps_src)
+
+    def test_3xui_v3_clients_sync_and_unique_ruletag(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            db_path = td_path / "x-ui-v3.db"
+            self._create_sample_xui_db(db_path, wal=False)
+
+            conn = sqlite3.connect(str(db_path))
+            try:
+                conn.execute(
+                    """
+                    CREATE TABLE clients (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        email TEXT NOT NULL UNIQUE,
+                        sub_id TEXT NOT NULL,
+                        uuid TEXT NOT NULL,
+                        password TEXT NOT NULL,
+                        auth TEXT NOT NULL,
+                        flow TEXT NOT NULL,
+                        security TEXT NOT NULL,
+                        reverse TEXT NOT NULL,
+                        wg_devices TEXT,
+                        wg_device_limit INTEGER DEFAULT 0,
+                        wg_private_key TEXT NOT NULL,
+                        wg_public_key TEXT NOT NULL,
+                        wg_allowed_ips TEXT NOT NULL,
+                        wg_pre_shared_key TEXT NOT NULL,
+                        wg_keep_alive INTEGER DEFAULT 0,
+                        wg_keep_alive_range TEXT DEFAULT '',
+                        wg_forwarded_ports TEXT NOT NULL,
+                        secret TEXT NOT NULL,
+                        ad_tag TEXT DEFAULT '',
+                        limit_ip INTEGER NOT NULL,
+                        limit_hwid INTEGER DEFAULT 0,
+                        total_gb INTEGER NOT NULL,
+                        expiry_time INTEGER NOT NULL,
+                        enable NUMERIC DEFAULT 1,
+                        tg_id INTEGER NOT NULL,
+                        group_name TEXT DEFAULT '',
+                        comment TEXT NOT NULL,
+                        reset INTEGER DEFAULT 0,
+                        reset_day INTEGER DEFAULT 0,
+                        reset_weekday INTEGER DEFAULT 0,
+                        reset_max INTEGER DEFAULT 0,
+                        traffic_reset TEXT DEFAULT 'never',
+                        traffic_reset_day INTEGER DEFAULT 1,
+                        created_at INTEGER NOT NULL,
+                        updated_at INTEGER NOT NULL,
+                        sync_orphaned_at INTEGER DEFAULT 0,
+                        sync_orphaned_by INTEGER DEFAULT 0
+                    )
+                    """
+                )
+                conn.execute(
+                    """
+                    CREATE TABLE client_inbounds (
+                        client_id INTEGER NOT NULL,
+                        inbound_id INTEGER NOT NULL,
+                        flow_override TEXT NOT NULL,
+                        created_at INTEGER NOT NULL,
+                        PRIMARY KEY (client_id, inbound_id)
+                    )
+                    """
+                )
+                # Потерянный в v3 клиент moon-test: есть в inbounds.settings, но отсутствует в clients/client_inbounds
+                inb2_settings = json.loads(conn.execute("SELECT settings FROM inbounds WHERE id=2").fetchone()[0])
+                inb2_settings["clients"].append({
+                    "id": "uuid-moon-test",
+                    "email": "moon-test",
+                    "flow": "xtls-rprx-vision",
+                    "enable": True,
+                    "limitIp": 0,
+                    "totalGB": 0,
+                    "expiryTime": 0,
+                    "subId": "submoon1234",
+                    "reset": 0,
+                })
+                conn.execute("UPDATE inbounds SET settings=? WHERE id=2", (json.dumps(inb2_settings),))
+                # Существующий в v3 клиент egor с привязкой к inbound 2 и inbound 1
+                conn.execute(
+                    "INSERT INTO clients (email, sub_id, uuid, password, auth, flow, security, reverse, wg_private_key, wg_public_key, wg_allowed_ips, wg_pre_shared_key, wg_forwarded_ports, secret, limit_ip, total_gb, expiry_time, enable, tg_id, comment, created_at, updated_at) "
+                    "VALUES (?, ?, ?, '', '', 'xtls-rprx-vision', '', '', '', '', '', '', '', '', 0, 0, 0, 1, 0, 'vip', 1000, 1000)",
+                    ("egor", "subegor1", "uuid-egor-v3"),
+                )
+                egor_cid = conn.execute("SELECT id FROM clients WHERE email='egor'").fetchone()[0]
+                conn.execute("INSERT INTO client_inbounds (client_id, inbound_id, flow_override, created_at) VALUES (?, 2, '', 1000)", (egor_cid,))
+                conn.execute("INSERT INTO client_inbounds (client_id, inbound_id, flow_override, created_at) VALUES (?, 1, '', 1000)", (egor_cid,))
+                conn.commit()
+            finally:
+                conn.close()
+
+            srv = cfg_mod.ServerProfile(id="s-v3", name="V3", vps_ip="203.0.113.20")
+
+            def _fake_v3_json(profile, py_code, args=None, timeout=25):
+                res, payload, _ = self._exec_remote_on_local_db(py_code, db_path, td_path, args or [])
+                self.assertEqual(res.returncode, 0, res.stderr)
+                return payload
+
+            with mock.patch("control_center.vps_ops._run_vps_json", side_effect=_fake_v3_json), \
+                 mock.patch("control_center.vps_ops.update_existing_server_fields"):
+                # 1. Добавление клиента создаёт запись в clients/client_inbounds и подтягивает потерянного moon-test
+                add_res = vps_ops.add_client_on_server(srv, "bob_v3")
+                self.assertTrue(add_res["ok"], add_res)
+
+                conn = sqlite3.connect(str(db_path))
+                try:
+                    bob_row = conn.execute("SELECT id, uuid, sub_id, enable FROM clients WHERE email='bob_v3'").fetchone()
+                    self.assertIsNotNone(bob_row)
+                    self.assertEqual(bob_row[1], add_res["uuid"])
+                    self.assertTrue(conn.execute("SELECT 1 FROM client_inbounds WHERE client_id=? AND inbound_id=2", (bob_row[0],)).fetchone())
+                    moon_row = conn.execute("SELECT id, uuid FROM clients WHERE email='moon-test'").fetchone()
+                    self.assertIsNotNone(moon_row)
+                    self.assertTrue(conn.execute("SELECT 1 FROM client_inbounds WHERE client_id=? AND inbound_id=2", (moon_row[0],)).fetchone())
+                finally:
+                    conn.close()
+
+                # 2. Импорт видит клиента egor, привязанного через client_inbounds+clients, даже если он отсутствовал в settings JSON
+                imp_res = vps_ops.import_server_state(srv)
+                self.assertTrue(imp_res["ok"], imp_res)
+                imp_emails = {c["email"] for c in imp_res["data"]["clients"]}
+                self.assertIn("bob_v3", imp_emails)
+                self.assertIn("moon-test", imp_emails)
+                self.assertIn("egor", imp_emails)
+
+                # 3. Переключение enable и обновление лимитов синхронизируются в clients
+                self.assertTrue(vps_ops.toggle_client_on_server(srv, "bob_v3", False)["ok"])
+                self.assertTrue(vps_ops.update_client_limits_on_server(srv, "bob_v3", total_gb=5.0, days_valid=7, limit_ip=3)["ok"])
+                conn = sqlite3.connect(str(db_path))
+                try:
+                    en_v, tot_v, exp_v, ip_v = conn.execute(
+                        "SELECT enable, total_gb, expiry_time, limit_ip FROM clients WHERE email='bob_v3'"
+                    ).fetchone()
+                    self.assertEqual(en_v, 0)
+                    self.assertEqual(tot_v, 5 * (1024 ** 3))
+                    self.assertGreater(exp_v, 0)
+                    self.assertEqual(ip_v, 3)
+                finally:
+                    conn.close()
+
+                # 4. Удаление bob_v3 удаляет и client_inbounds, и clients; у egor сохраняется запись из-за связи с inbound 1
+                self.assertTrue(vps_ops.remove_client_on_server(srv, "bob_v3")["ok"])
+                conn = sqlite3.connect(str(db_path))
+                try:
+                    self.assertIsNone(conn.execute("SELECT id FROM clients WHERE email='bob_v3'").fetchone())
+                finally:
+                    conn.close()
+
+                # 5. set_ru_policy_on_server генерирует уникальные ruleTag без дубликата для Xray v26+
+                ru_on = vps_ops.set_ru_policy_on_server(srv, True)
+                self.assertTrue(ru_on["ok"], ru_on)
+                conn = sqlite3.connect(str(db_path))
+                try:
+                    xtpl = json.loads(conn.execute("SELECT value FROM settings WHERE key='xrayTemplateConfig'").fetchone()[0])
+                    ru_tags = [r.get("ruleTag") for r in xtpl["routing"]["rules"] if r.get("ruleTag")]
+                    self.assertEqual(len(ru_tags), len(set(ru_tags)))
+                    self.assertIn("block russia domains", ru_tags)
+                    self.assertIn("block russia", ru_tags)
+                finally:
+                    conn.close()
+
+                imp_block = vps_ops.import_server_state(srv)
+                self.assertEqual(imp_block["data"]["ru_policy"], "block")
+                ru_off = vps_ops.set_ru_policy_on_server(srv, False)
+                self.assertTrue(ru_off["ok"], ru_off)
+                conn = sqlite3.connect(str(db_path))
+                try:
+                    xtpl_off = json.loads(conn.execute("SELECT value FROM settings WHERE key='xrayTemplateConfig'").fetchone()[0])
+                    ru_tags_off = [r.get("ruleTag") for r in xtpl_off["routing"]["rules"] if r.get("ruleTag")]
+                    self.assertNotIn("block russia", ru_tags_off)
+                    self.assertNotIn("block russia domains", ru_tags_off)
+                finally:
+                    conn.close()
 
 
 if __name__ == "__main__":
