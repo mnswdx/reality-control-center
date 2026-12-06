@@ -616,6 +616,7 @@ if os.path.exists(db_path):
             }
             v3_by_email = {}
             v3_attached_rows = []
+            ci_flow_by_cid = {}
             if table_exists(cur, "clients"):
                 c_cols = {r[1] for r in get_table_info(cur, "clients")}
                 sel_fields = [f for f in ("id", "email", "uuid", "sub_id", "flow", "limit_ip", "total_gb", "expiry_time", "enable") if f in c_cols]
@@ -623,11 +624,19 @@ if os.path.exists(db_path):
                     rows_v3 = cur.execute(f"SELECT {', '.join(sel_fields)} FROM clients").fetchall()
                     attached_cids = set()
                     if "id" in sel_fields and table_exists(cur, "client_inbounds"):
-                        attached_cids = {r[0] for r in cur.execute("SELECT client_id FROM client_inbounds WHERE inbound_id=?", (inb_id,)).fetchall()}
+                        ci_cols_imp = {r[1] for r in get_table_info(cur, "client_inbounds")}
+                        if "flow_override" in ci_cols_imp:
+                            for cid_r, fo_r in cur.execute("SELECT client_id, flow_override FROM client_inbounds WHERE inbound_id=?", (inb_id,)).fetchall():
+                                attached_cids.add(cid_r)
+                                ci_flow_by_cid[cid_r] = str(fo_r or "")
+                        else:
+                            attached_cids = {r[0] for r in cur.execute("SELECT client_id FROM client_inbounds WHERE inbound_id=?", (inb_id,)).fetchall()}
                     for r_v3 in rows_v3:
                         rec = dict(zip(sel_fields, r_v3))
                         em_v3 = str(rec.get("email") or "").strip()
                         if em_v3:
+                            if rec.get("id") in ci_flow_by_cid and ci_flow_by_cid[rec["id"]]:
+                                rec["flow"] = ci_flow_by_cid[rec["id"]]
                             v3_by_email[em_v3] = rec
                             if rec.get("id") in attached_cids:
                                 v3_attached_rows.append(rec)
@@ -786,7 +795,8 @@ def add_client_on_server(profile: ServerProfile, raw_name: str) -> Dict[str, Any
     mutation = r"""
 client_name = sys.argv[1]
 clients = settings.setdefault("clients", [])
-if any(isinstance(c, dict) and c.get("email") == client_name for c in clients):
+exists_in_v3 = table_exists(cur, "clients") and bool(cur.execute("SELECT 1 FROM clients WHERE email = ? LIMIT 1", (client_name,)).fetchone())
+if exists_in_v3 or any(isinstance(c, dict) and c.get("email") == client_name for c in clients):
     emit({"ok": False, "error": f"Клиент '{client_name}' уже существует"})
 else:
     new_uuid = str(uuid.uuid4())
@@ -874,21 +884,24 @@ def remove_client_on_server(profile: ServerProfile, email: str) -> Dict[str, Any
 
     mutation = r"""
 target_id = sys.argv[1]
-clients = settings.get("clients") or []
-removed_emails = [str(c.get("email") or "") for c in clients if match_client(c, target_id) and c.get("email")]
-new_clients = [c for c in clients if not match_client(c, target_id)]
-if len(new_clients) == len(clients):
+target_c, in_settings = find_inbound_client_record(cur, inbound_id, settings, target_id)
+if target_c is None:
     emit({"ok": False, "error": f"Клиент '{target_id}' не найден"})
-elif len(new_clients) == 0:
+elif count_inbound_clients(cur, inbound_id, settings) <= 1:
     emit({"ok": False, "error": "Нельзя удалить последнего единственного клиента"})
 else:
-    settings["clients"] = new_clients
-    save_settings()
-    if removed_emails and cur.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='client_traffics'").fetchone():
+    clients = settings.get("clients") or []
+    removed_emails = {str(c.get("email") or "") for c in clients if match_client(c, target_id) and c.get("email")}
+    if target_c.get("email"):
+        removed_emails.add(str(target_c["email"]))
+    if in_settings:
+        settings["clients"] = [c for c in clients if not match_client(c, target_id)]
+        save_settings()
+    if removed_emails and table_exists(cur, "client_traffics"):
         for rem_em in removed_emails:
             cur.execute("DELETE FROM client_traffics WHERE inbound_id = ? AND email = ?", (inbound_id, rem_em))
-    for rem_em in removed_emails:
-        delete_client_v3_tables(cur, inbound_id, rem_em)
+    for rem_key in (removed_emails or {target_id}):
+        delete_client_v3_tables(cur, inbound_id, rem_key)
     conn.commit()
     emit({"ok": True})
 """
@@ -904,20 +917,15 @@ def toggle_client_on_server(profile: ServerProfile, email: str, enable: bool) ->
     mutation = r"""
 target_id = sys.argv[1]
 want_enable = sys.argv[2] == "1"
-clients = settings.get("clients") or []
-found_email = None
-target_c = None
-for c in clients:
-    if match_client(c, target_id):
-        c["enable"] = want_enable
-        found_email = str(c.get("email") or "")
-        target_c = c
-        break
+target_c, in_settings = find_inbound_client_record(cur, inbound_id, settings, target_id)
 if target_c is None:
     emit({"ok": False, "error": f"Клиент '{target_id}' не найден"})
 else:
-    save_settings()
-    if found_email and cur.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='client_traffics'").fetchone():
+    target_c["enable"] = want_enable
+    found_email = str(target_c.get("email") or "")
+    if in_settings:
+        save_settings()
+    if found_email and table_exists(cur, "client_traffics"):
         cur.execute("UPDATE client_traffics SET enable = ? WHERE inbound_id = ? AND email = ?", (1 if want_enable else 0, inbound_id, found_email))
     sync_client_v3_tables(cur, inbound_id, target_c, overwrite_existing=True)
     conn.commit()
@@ -979,22 +987,17 @@ if days_int > 0:
 else:
     expiry_ms = 0
 
-clients = settings.get("clients") or []
-found_email = None
-target_c = None
-for c in clients:
-    if match_client(c, target_id):
-        c["totalGB"] = total_bytes
-        c["expiryTime"] = expiry_ms
-        c["limitIp"] = ip_int
-        found_email = str(c.get("email") or "")
-        target_c = c
-        break
+target_c, in_settings = find_inbound_client_record(cur, inbound_id, settings, target_id)
 if target_c is None:
     emit({"ok": False, "error": f"Клиент '{target_id}' не найден"})
 else:
-    save_settings()
-    if found_email and cur.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='client_traffics'").fetchone():
+    target_c["totalGB"] = total_bytes
+    target_c["expiryTime"] = expiry_ms
+    target_c["limitIp"] = ip_int
+    found_email = str(target_c.get("email") or "")
+    if in_settings:
+        save_settings()
+    if found_email and table_exists(cur, "client_traffics"):
         cur.execute(
             "UPDATE client_traffics SET total = ?, expiry_time = ? WHERE inbound_id = ? AND email = ?",
             (total_bytes, expiry_ms, inbound_id, found_email),
@@ -1019,18 +1022,12 @@ def reset_client_traffic_on_server(profile: ServerProfile, email: str) -> Dict[s
 
     mutation = r"""
 target_id = sys.argv[1]
-clients = settings.get("clients") or []
-found_email = None
-target_c = None
-for c in clients:
-    if match_client(c, target_id):
-        found_email = str(c.get("email") or "")
-        target_c = c
-        break
+target_c, _ = find_inbound_client_record(cur, inbound_id, settings, target_id)
 if target_c is None:
     emit({"ok": False, "error": f"Клиент '{target_id}' не найден"})
 else:
-    if found_email and cur.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='client_traffics'").fetchone():
+    found_email = str(target_c.get("email") or "")
+    if found_email and table_exists(cur, "client_traffics"):
         cur.execute(
             "UPDATE client_traffics SET up = 0, down = 0 WHERE inbound_id = ? AND email = ?",
             (inbound_id, found_email),

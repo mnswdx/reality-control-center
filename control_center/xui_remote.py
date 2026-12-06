@@ -185,16 +185,16 @@ def sync_client_v3_tables(cur, inbound_id, c_obj, overwrite_existing=True):
         client_row_id = cur.lastrowid
 
     if client_row_id is not None and table_exists(cur, "client_inbounds"):
+        ci_cols_info = get_table_info(cur, "client_inbounds")
+        ci_cols = {r[1] for r in ci_cols_info}
         exists_link = cur.execute(
             "SELECT 1 FROM client_inbounds WHERE client_id = ? AND inbound_id = ? LIMIT 1",
             (client_row_id, inbound_id),
         ).fetchone()
         if not exists_link:
-            ci_cols_info = get_table_info(cur, "client_inbounds")
-            ci_cols = {r[1] for r in ci_cols_info}
             ci_data = {"client_id": client_row_id, "inbound_id": inbound_id}
             if "flow_override" in ci_cols:
-                ci_data["flow_override"] = ""
+                ci_data["flow_override"] = flow
             if "created_at" in ci_cols:
                 ci_data["created_at"] = now_ms
             for _cid, cname, ctype, notnull, dflt_val, pk in ci_cols_info:
@@ -206,13 +206,28 @@ def sync_client_v3_tables(cur, inbound_id, c_obj, overwrite_existing=True):
             cols_sql = ", ".join(f'"{c}"' for c in c_names)
             q_sql = ", ".join("?" for _ in c_names)
             cur.execute(f"INSERT INTO client_inbounds ({cols_sql}) VALUES ({q_sql})", [ci_data[c] for c in c_names])
+        elif "flow_override" in ci_cols:
+            if overwrite_existing:
+                cur.execute(
+                    "UPDATE client_inbounds SET flow_override = ? WHERE client_id = ? AND inbound_id = ?",
+                    (flow, client_row_id, inbound_id),
+                )
+            elif flow:
+                cur.execute(
+                    "UPDATE client_inbounds SET flow_override = ? WHERE client_id = ? AND inbound_id = ? AND (flow_override IS NULL OR flow_override = '')",
+                    (flow, client_row_id, inbound_id),
+                )
 
-def delete_client_v3_tables(cur, inbound_id, email):
+def delete_client_v3_tables(cur, inbound_id, target):
     # Удаляет привязку к inbound (и саму запись, если других связей не осталось) в 3x-ui v3.x.
-    clean_em = str(email or "").strip()
-    if not clean_em or not table_exists(cur, "clients"):
+    clean_t = str(target or "").strip()
+    if not clean_t or not table_exists(cur, "clients"):
         return
-    row = cur.execute("SELECT id FROM clients WHERE email = ? LIMIT 1", (clean_em,)).fetchone()
+    c_cols = {r[1] for r in get_table_info(cur, "clients")}
+    if "uuid" in c_cols:
+        row = cur.execute("SELECT id FROM clients WHERE email = ? OR uuid = ? LIMIT 1", (clean_t, clean_t)).fetchone()
+    else:
+        row = cur.execute("SELECT id FROM clients WHERE email = ? LIMIT 1", (clean_t,)).fetchone()
     if not row:
         return
     client_row_id = row[0]
@@ -223,6 +238,80 @@ def delete_client_v3_tables(cur, inbound_id, email):
             cur.execute("DELETE FROM clients WHERE id = ?", (client_row_id,))
     else:
         cur.execute("DELETE FROM clients WHERE id = ?", (client_row_id,))
+
+def find_inbound_client_record(cur, inbound_id, settings, target_id):
+    # Ищет клиента в inbounds.settings, а если его там нет — в таблицах clients/client_inbounds (3x-ui v3.x).
+    for c in (settings.get("clients") or []):
+        if match_client(c, target_id):
+            return c, True
+    if not target_id or not table_exists(cur, "clients"):
+        return None, False
+
+    c_cols = {r[1] for r in get_table_info(cur, "clients")}
+    sel_fields = [f for f in ("id", "email", "uuid", "sub_id", "flow", "limit_ip", "total_gb", "expiry_time", "enable", "reset") if f in c_cols]
+    if "email" not in sel_fields:
+        return None, False
+
+    cols_sql = ", ".join(f'c."{f}"' for f in sel_fields)
+    where_cond = "(c.email = ? OR c.uuid = ?)" if "uuid" in c_cols else "c.email = ?"
+    params = (target_id, target_id) if "uuid" in c_cols else (target_id,)
+
+    row = None
+    ci_flow = ""
+    if table_exists(cur, "client_inbounds"):
+        ci_cols = {r[1] for r in get_table_info(cur, "client_inbounds")}
+        fo_sel = ", ci.flow_override" if "flow_override" in ci_cols else ""
+        res = cur.execute(
+            f"SELECT {cols_sql}{fo_sel} FROM clients c "
+            f"JOIN client_inbounds ci ON ci.client_id = c.id "
+            f"WHERE ci.inbound_id = ? AND {where_cond} LIMIT 1",
+            (inbound_id,) + params,
+        ).fetchone()
+        if res:
+            row = res[:len(sel_fields)]
+            if "flow_override" in ci_cols:
+                ci_flow = str(res[len(sel_fields)] or "")
+    else:
+        row = cur.execute(f"SELECT {cols_sql} FROM clients c WHERE {where_cond} LIMIT 1", params).fetchone()
+
+    if not row:
+        return None, False
+
+    rec = dict(zip(sel_fields, row))
+    c_obj = {
+        "id": str(rec.get("uuid") or ""),
+        "email": str(rec.get("email") or ""),
+        "subId": str(rec.get("sub_id") or ""),
+        "flow": ci_flow or str(rec.get("flow") or "xtls-rprx-vision"),
+        "limitIp": int(rec.get("limit_ip") or 0),
+        "totalGB": int(rec.get("total_gb") or 0),
+        "expiryTime": int(rec.get("expiry_time") or 0),
+        "enable": bool(rec.get("enable", True)),
+        "reset": int(rec.get("reset") or 0),
+    }
+    return c_obj, False
+
+def count_inbound_clients(cur, inbound_id, settings):
+    # Считает уникальных клиентов инбаунда по settings.clients и client_inbounds (3x-ui v3.x).
+    seen = set()
+    for c in (settings.get("clients") or []):
+        if not isinstance(c, dict):
+            continue
+        k = str(c.get("email") or c.get("id") or "").strip()
+        if k:
+            seen.add(k)
+    if table_exists(cur, "clients") and table_exists(cur, "client_inbounds"):
+        c_cols = {r[1] for r in get_table_info(cur, "clients")}
+        id_sel = ", c.uuid" if "uuid" in c_cols else ""
+        for r in cur.execute(
+            f"SELECT c.email{id_sel} FROM clients c "
+            f"JOIN client_inbounds ci ON ci.client_id = c.id WHERE ci.inbound_id = ?",
+            (inbound_id,),
+        ).fetchall():
+            k = str(r[0] or (r[1] if len(r) > 1 else "") or "").strip()
+            if k:
+                seen.add(k)
+    return len(seen)
 
 def start_xui_and_verify():
     sr = subprocess.run(["systemctl", "start", "x-ui"], capture_output=True, text=True)

@@ -56,7 +56,7 @@ class TestStaticAndVersions(unittest.TestCase):
             ast.parse(pf.read_text(encoding="utf-8"), filename=str(pf))
 
     def test_version_consistency(self) -> None:
-        self.assertEqual(control_center.__version__, "1.5.6")
+        self.assertEqual(control_center.__version__, "1.5.7")
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
         self.assertIn(f"v{control_center.__version__}", readme)
         html_raw = (ROOT / "control_center" / "static" / "index.html").read_text(encoding="utf-8")
@@ -1252,10 +1252,12 @@ finally:
                     bob_row = conn.execute("SELECT id, uuid, sub_id, enable FROM clients WHERE email='bob_v3'").fetchone()
                     self.assertIsNotNone(bob_row)
                     self.assertEqual(bob_row[1], add_res["uuid"])
-                    self.assertTrue(conn.execute("SELECT 1 FROM client_inbounds WHERE client_id=? AND inbound_id=2", (bob_row[0],)).fetchone())
+                    bob_ci = conn.execute("SELECT flow_override FROM client_inbounds WHERE client_id=? AND inbound_id=2", (bob_row[0],)).fetchone()
+                    self.assertEqual(bob_ci, ("xtls-rprx-vision",))
                     moon_row = conn.execute("SELECT id, uuid FROM clients WHERE email='moon-test'").fetchone()
                     self.assertIsNotNone(moon_row)
-                    self.assertTrue(conn.execute("SELECT 1 FROM client_inbounds WHERE client_id=? AND inbound_id=2", (moon_row[0],)).fetchone())
+                    moon_ci = conn.execute("SELECT flow_override FROM client_inbounds WHERE client_id=? AND inbound_id=2", (moon_row[0],)).fetchone()
+                    self.assertEqual(moon_ci, ("xtls-rprx-vision",))
                 finally:
                     conn.close()
 
@@ -1279,6 +1281,42 @@ finally:
                     self.assertEqual(tot_v, 5 * (1024 ** 3))
                     self.assertGreater(exp_v, 0)
                     self.assertEqual(ip_v, 3)
+                finally:
+                    conn.close()
+
+                # 3.1. Клиент, живущий только в v3 clients+client_inbounds (без settings JSON), корректно блокируется/изменяется/удаляется
+                dup_v3 = vps_ops.add_client_on_server(srv, "egor")
+                self.assertFalse(dup_v3["ok"])
+                conn = sqlite3.connect(str(db_path))
+                try:
+                    conn.execute(
+                        "INSERT INTO clients (email, sub_id, uuid, password, auth, flow, security, reverse, wg_private_key, wg_public_key, wg_allowed_ips, wg_pre_shared_key, wg_forwarded_ports, secret, limit_ip, total_gb, expiry_time, enable, tg_id, comment, created_at, updated_at) "
+                        "VALUES (?, ?, ?, '', '', 'xtls-rprx-vision', '', '', '', '', '', '', '', '', 0, 0, 0, 1, 0, '', 1000, 1000)",
+                        ("only_v3_moon", "submoon3", "uuid-only-v3-moon"),
+                    )
+                    m_cid = conn.execute("SELECT id FROM clients WHERE email='only_v3_moon'").fetchone()[0]
+                    conn.execute("INSERT INTO client_inbounds (client_id, inbound_id, flow_override, created_at) VALUES (?, 2, 'xtls-rprx-vision', 1000)", (m_cid,))
+                    conn.execute("INSERT INTO client_traffics (inbound_id, enable, email, up, down, expiry_time, total, reset) VALUES (2, 1, 'only_v3_moon', 55, 66, 0, 0, 0)")
+                    conn.commit()
+                finally:
+                    conn.close()
+
+                self.assertTrue(vps_ops.toggle_client_on_server(srv, "only_v3_moon", False)["ok"])
+                self.assertTrue(vps_ops.update_client_limits_on_server(srv, "only_v3_moon", total_gb=2.0, days_valid=3, limit_ip=1)["ok"])
+                self.assertTrue(vps_ops.reset_client_traffic_on_server(srv, "only_v3_moon")["ok"])
+                conn = sqlite3.connect(str(db_path))
+                try:
+                    m_en, m_tot, m_ip = conn.execute("SELECT enable, total_gb, limit_ip FROM clients WHERE email='only_v3_moon'").fetchone()
+                    self.assertEqual((m_en, m_tot, m_ip), (0, 2 * (1024 ** 3), 1))
+                    m_up, m_dn = conn.execute("SELECT up, down FROM client_traffics WHERE email='only_v3_moon'").fetchone()
+                    self.assertEqual((m_up, m_dn), (0, 0))
+                finally:
+                    conn.close()
+                self.assertTrue(vps_ops.remove_client_on_server(srv, "only_v3_moon")["ok"])
+                conn = sqlite3.connect(str(db_path))
+                try:
+                    self.assertIsNone(conn.execute("SELECT id FROM clients WHERE email='only_v3_moon'").fetchone())
+                    self.assertIsNone(conn.execute("SELECT id FROM client_traffics WHERE email='only_v3_moon'").fetchone())
                 finally:
                     conn.close()
 

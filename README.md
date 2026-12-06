@@ -1,6 +1,6 @@
 # 🎛️ Reality Control Center
 
-[![Version: v1.5.6](https://img.shields.io/badge/Version-v1.5.6-brightgreen.svg)](https://github.com/mnswdx/reality-control-center)
+[![Version: v1.5.7](https://img.shields.io/badge/Version-v1.5.7-brightgreen.svg)](https://github.com/mnswdx/reality-control-center)
 [![License: Unlicense](https://img.shields.io/badge/License-Unlicense-blue.svg)](LICENSE)
 [![Python: 3.10+](https://img.shields.io/badge/Python-3.10+-yellow.svg)]()
 [![Platform: Windows | Linux | macOS](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS-blue.svg)]()
@@ -224,6 +224,14 @@ reality-control-center/
 python -m compileall -q app.py control_center tests
 python -W default tests/test_control_center.py
 ```
+
+<details>
+<summary><b>Что нового в v1.5.7</b></summary>
+
+- **Исправлен `flow_override` для `3x-ui v3.x`:** при создании и обновлении клиентов в таблице `client_inbounds` теперь сохраняется фактическое значение `flow` (`xtls-rprx-vision`), а также учитывается при импорте, чтобы Xray принимал соединения без ошибки/пинга `N/A`.
+- **Полная поддержка клиентов из таблиц `clients` / `client_inbounds`:** операции удаления, переключения статуса, изменения лимитов и сброса трафика больше не требуют обязательного наличия клиента в `inbounds.settings["clients"]` и корректно управляют клиентами, созданными в панели `3x-ui v3.x`.
+
+</details>
 
 <details>
 <summary><b>Что нового в v1.5.6</b></summary>

@@ -1,3 +1,3 @@
 """Reality Control Center — веб-консоль управления VLESS-REALITY VPS."""
 
-__version__ = "1.5.6"
+__version__ = "1.5.7"
