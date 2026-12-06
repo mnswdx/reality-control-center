@@ -63,10 +63,14 @@ class TestStaticAndVersions(unittest.TestCase):
         self.assertIn("__APP_VERSION__", html_raw)
 
     def test_cli_port_validation(self) -> None:
+        sub_env = {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
         res_bad = subprocess.run(
             [sys.executable, str(ROOT / "app.py"), "--port", "70000"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=sub_env,
             timeout=10,
         )
         self.assertEqual(res_bad.returncode, 2)
@@ -664,6 +668,10 @@ class TestAuditRegressionSuite(unittest.TestCase):
         log_file = tmp_dir / f"sys_calls_{len(list(tmp_dir.glob('sys_calls_*.json')))}.json"
         harness = f"""
 import json, subprocess, sys
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8")
+if hasattr(sys.stderr, "reconfigure"):
+    sys.stderr.reconfigure(encoding="utf-8")
 state = {{"xui": {xui_initially_active!r}, "xray": {xray_running!r}, "calls": []}}
 _orig_run = subprocess.run
 def _fake_run(cmd, *a, **kw):
@@ -696,7 +704,16 @@ finally:
     with open({str(log_file)!r}, "w", encoding="utf-8") as _lf:
         _lf.write(json.dumps(state["calls"]))
 """
-        res = _REAL_SUBPROCESS_RUN([sys.executable, "-c", harness], capture_output=True, text=True, encoding="utf-8", timeout=15)
+        sub_env = {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
+        res = _REAL_SUBPROCESS_RUN(
+            [sys.executable, "-c", harness],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=sub_env,
+            timeout=15,
+        )
         calls = json.loads(log_file.read_text(encoding="utf-8")) if log_file.exists() else []
         last_line = res.stdout.strip().splitlines()[-1] if res.stdout.strip() else "{}"
         return res, json.loads(last_line), calls
