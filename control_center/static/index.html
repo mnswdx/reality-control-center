@@ -276,7 +276,7 @@
 
     .kpi-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(195px, 1fr));
       gap: 14px;
       margin-bottom: 18px;
     }
@@ -394,8 +394,11 @@
       border: 1px solid var(--border);
       color: var(--text);
       border-radius: var(--radius-sm);
-      padding: 9px 12px;
+      padding: 0 12px;
+      height: 38px;
+      font-family: inherit;
       font-size: 13.5px;
+      line-height: 1.2;
       outline: none;
       transition: border-color 0.15s ease;
     }
@@ -407,19 +410,25 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 10px;
+      flex-wrap: wrap;
+      gap: 8px 12px;
       background: var(--bg-panel);
       border: 1px solid var(--border-soft);
       border-radius: 10px;
       padding: 10px 12px;
     }
-    .kv-key { color: var(--text-muted); font-size: 12.5px; }
+    .kv-key { color: var(--text-muted); font-size: 12.5px; flex-shrink: 0; }
     .kv-val {
       font-family: var(--mono);
       font-size: 13px;
-      word-break: break-all;
+      word-break: normal;
+      overflow-wrap: anywhere;
       display: flex;
       align-items: center;
+      justify-content: flex-end;
+      flex-wrap: wrap;
+      flex: 1 1 auto;
+      min-width: 0;
       gap: 8px;
     }
 
@@ -596,6 +605,12 @@
     }
     .form-field { display: flex; flex-direction: column; gap: 5px; }
     .form-field.full { grid-column: 1 / -1; }
+    .form-field.row,
+    .modal-footer {
+      flex-direction: row;
+      flex-wrap: wrap;
+      align-items: center;
+    }
     .form-field label { font-size: 12px; color: var(--text-muted); font-weight: 600; }
 
     .empty-state {
@@ -628,6 +643,7 @@
     }
     .toast.ok { border-left-color: var(--green); }
     .toast.bad { border-left-color: var(--red); }
+    .toast.warn { border-left-color: var(--amber); }
     .toast.info { border-left-color: var(--accent); }
 
     .diag-log {
@@ -645,11 +661,17 @@
     }
     .diag-item.warn { border-color: rgba(245, 158, 11, 0.35); color: #fde68a; background: rgba(245, 158, 11, 0.08); }
 
+    @media (max-width: 1180px) and (min-width: 981px) {
+      .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+
     @media (max-width: 980px) {
       .layout { grid-template-columns: minmax(0, 1fr); }
       .sidebar { height: auto; position: static; border-right: none; border-bottom: 1px solid var(--border); min-width: 0; }
       .grid-2, .grid-clients, .form-grid { grid-template-columns: minmax(0, 1fr); }
       .main { padding: 16px; min-width: 0; }
+      .tabs { flex-wrap: wrap; width: 100%; }
+      .tab-btn { flex: 1 1 auto; text-align: center; padding: 8px 10px; font-size: 13px; }
     }
   </style>
 </head>
@@ -699,6 +721,14 @@
           <button class="btn btn-warning" id="btnStopTunnel" style="display:none">Стоп туннель</button>
         </div>
       </header>
+
+      <section class="empty-state" id="corruptState" style="display:none; border-color:rgba(248, 113, 113, 0.45)">
+        <h2 style="margin-top:0; color:var(--red)">Ошибка чтения конфигурации</h2>
+        <p id="corruptStateText" style="color:var(--text-muted); max-width:560px; margin:0 auto 18px">
+          Не удалось загрузить состояние серверов. Проверьте файл конфигурации и нажмите «Повторить загрузку».
+        </p>
+        <button class="btn btn-primary" id="btnRetryState">Повторить загрузку</button>
+      </section>
 
       <section class="empty-state" id="emptyState" style="display:none">
         <h2 style="margin-top:0">Серверы пока не добавлены</h2>
@@ -862,7 +892,7 @@
           <div class="card" style="margin-bottom:16px">
             <div class="row" style="justify-content:space-between">
               <div class="row">
-                <input class="input" id="newClientEmail" placeholder="Имя нового клиента (напр. iphone_egor)" style="min-width:250px">
+                <input class="input" id="newClientEmail" placeholder="Имя клиента (напр. iphone_egor)" style="min-width:270px">
                 <button class="btn btn-success" id="btnAddClient">+ Добавить клиента</button>
               </div>
               <div class="row">
@@ -946,7 +976,7 @@
                 <h3 class="card-title">Смена SNI на сервере (1-Click)</h3>
               </div>
               <div class="row">
-                <input class="input" id="targetDonorInput" placeholder="Новый SNI-домен (напр. www.uva.nl)" style="flex:1; min-width:180px">
+                <input class="input" id="targetDonorInput" placeholder="Домен SNI (напр. www.uva.nl)" style="flex:1; min-width:220px">
                 <button class="btn btn-success" id="btnSwitchDonor">Применить на VPS</button>
               </div>
               <label style="display:flex; align-items:center; gap:7px; margin-top:10px; font-size:12.5px; color:var(--text-muted); cursor:pointer">
@@ -1106,10 +1136,10 @@
         <h3 class="modal-title" id="serverModalTitle">Добавить VPS</h3>
         <button class="btn btn-sm" id="btnCloseServerModal">✕</button>
       </div>
-      <form id="serverForm" class="form-grid">
+      <form id="serverForm" class="form-grid" novalidate>
         <input type="hidden" id="fId">
         <div class="form-field full">
-          <label>Название сервера (опционально)</label>
+          <label>Название сервера (опционально; при редактировании пустое оставит прежнее)</label>
           <input class="input" id="fName" placeholder="Например: Amsterdam Основной" maxlength="64">
         </div>
         <div class="form-field">
@@ -1126,7 +1156,7 @@
         </div>
         <div class="form-field">
           <label>SSH пользователь</label>
-          <input class="input" id="fSshUser" value="root" pattern="[A-Za-z_][A-Za-z0-9_.-]{0,31}" title="Только латиница, цифры и . _ -" required>
+          <input class="input" id="fSshUser" value="root" pattern="[A-Za-z_][A-Za-z0-9_.\-]{0,31}" title="Только латиница, цифры и . _ -" required>
         </div>
         <div class="form-field full">
           <label>Путь к SSH-ключу (опционально — подберётся автоматически)</label>
@@ -1147,7 +1177,7 @@
         <div class="form-field">
           <label>Пароль панели 3x-ui (опц.)</label>
           <div class="row" style="gap:6px; flex-wrap:nowrap">
-            <input class="input" id="fPanelPass" type="password" autocomplete="new-password" placeholder="Подтянется при импорте" style="flex:1; min-width:0">
+            <input class="input" id="fPanelPass" type="password" autocomplete="new-password" placeholder="Авто при импорте" style="flex:1; min-width:0">
             <button type="button" class="btn btn-sm" id="btnToggleModalPass" title="Показать/скрыть пароль">Показать</button>
           </div>
         </div>
@@ -1157,7 +1187,7 @@
         </div>
         <div class="form-field full row modal-footer" style="justify-content:flex-end">
           <button type="button" class="btn" id="btnCancelServerModal">Отмена</button>
-          <button type="submit" class="btn btn-primary">Сохранить сервер</button>
+          <button type="submit" class="btn btn-primary" id="btnSubmitServerForm">Сохранить сервер</button>
         </div>
       </form>
     </div>
@@ -1207,7 +1237,7 @@
         <h3 class="modal-title" id="limitsModalTitle">Лимиты клиента</h3>
         <button class="btn btn-sm" id="btnCloseLimitsModal">✕</button>
       </div>
-      <form id="limitsForm" class="form-grid">
+      <form id="limitsForm" class="form-grid" novalidate>
         <input type="hidden" id="limEmail">
         <div class="form-field full">
           <label>Лимит трафика (GB, укажите 0 для безлимита)</label>
@@ -1232,7 +1262,7 @@
         <div class="form-field full row modal-footer" style="justify-content:flex-end">
           <button type="button" class="btn btn-warning" id="btnResetClientTraffic" style="margin-right:auto">Сбросить трафик</button>
           <button type="button" class="btn" id="btnCancelLimitsModal">Отмена</button>
-          <button type="submit" class="btn btn-primary">Сохранить лимиты на VPS</button>
+          <button type="submit" class="btn btn-primary" id="btnSubmitLimitsForm">Сохранить лимиты на VPS</button>
         </div>
       </form>
     </div>
@@ -1248,12 +1278,15 @@
       activeId: "",
       tunnelActive: false,
       tunnelOwnerIp: null,
+      tunnelLocalPort: null,
       panelUrl: "",
       happLink: "",
       happQrSvg: "",
       backups: [],
       fingerprints: ["chrome", "firefox", "safari", "ios", "android", "edge", "random"],
       cachedStates: {},
+      qrCache: new Map(),
+      selectSeq: 0,
       healthCache: {},
       probeMap: {},
       selectedClientEmail: "",
@@ -1262,6 +1295,9 @@
       telUpdatedMap: {},
       lastScanResults: [],
       sshOkMap: {},
+      pendingInstallKeyMap: {},
+      importBusyIds: new Set(),
+      importQueues: {},
       rawLogsText: "",
       lastBackupDownloadUrl: "",
       autoImportedIds: new Set(),
@@ -1272,6 +1308,8 @@
       telBusy: false,
       logsBusy: false,
       autoTimersStopped: false,
+      corruptConfig: false,
+      configError: "",
     };
 
     const $ = (id) => document.getElementById(id);
@@ -1367,8 +1405,9 @@
           ta.value = text;
           document.body.appendChild(ta);
           ta.select();
-          document.execCommand("copy");
+          const okCopy = document.execCommand("copy");
           ta.remove();
+          if (!okCopy) throw new Error("copy_failed");
           showToast(`${label} в буфер обмена`, "ok");
         } catch (err2) {
           showToast("Не удалось скопировать в буфер обмена", "bad");
@@ -1447,26 +1486,6 @@
       return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
     }
 
-    function formatClientQuota(c) {
-      const limBytes = Number(c.totalGB || 0);
-      const expMs = Number(c.expiryTime || 0);
-      const ipLim = Number(c.limitIp || 0);
-      const parts = [];
-      if (limBytes > 0) {
-        const gbVal = limBytes / (1024 ** 3);
-        parts.push(gbVal >= 0.1 ? `${Number(gbVal.toFixed(2))} GB` : `${Math.round(limBytes / (1024 ** 2))} MB`);
-      }
-      if (expMs > 0) {
-        const daysLeft = Math.ceil((expMs - Date.now()) / 86400000);
-        parts.push(daysLeft > 0 ? `${daysLeft} дн.` : "Истёк");
-      } else if (expMs < 0) {
-        const defDays = Math.max(1, Math.round(Math.abs(expMs) / 86400000));
-        parts.push(`${defDays} дн. после 1-го входа`);
-      }
-      if (ipLim > 0) parts.push(`IP≤${ipLim}`);
-      return parts.length ? parts.join(" · ") : "Безлимит";
-    }
-
     function getActiveServer() {
       return appState.servers.find((s) => s.id === appState.activeId) || appState.servers[0] || null;
     }
@@ -1515,7 +1534,9 @@
         $("sshInstallCmdBox").style.display = "none";
         const srv = getActiveServer();
         if (srv) {
-          api("/api/servers/ssh-check", "POST", { id: srv.id }).then((chk) => {
+          const reqId = srv.id;
+          api("/api/servers/ssh-check", "POST", { id: reqId }).then((chk) => {
+            if (getActiveServer()?.id !== reqId) return;
             if (chk && chk.install_cmd && $("sshKeyModal").classList.contains("open")) {
               $("sshInstallCmdBox").textContent = chk.install_cmd;
               $("sshInstallCmdBox").style.display = "block";
@@ -1667,12 +1688,17 @@
     function renderWorkspace() {
       const srv = getActiveServer();
       const hasServers = Boolean(srv);
-      $("emptyState").style.display = hasServers ? "none" : "block";
-      $("workspace").style.display = hasServers ? "block" : "none";
-      $("btnEditServer").disabled = !hasServers;
-      $("btnDeleteServer").disabled = !hasServers;
+      const showCorrupt = Boolean(appState.corruptConfig) || (Boolean(appState.configError) && !hasServers);
+      $("corruptState").style.display = showCorrupt ? "block" : "none";
+      if (showCorrupt) {
+        $("corruptStateText").textContent = appState.configError || "Ошибка чтения конфигурации серверов.";
+      }
+      $("emptyState").style.display = (!hasServers && !showCorrupt) ? "block" : "none";
+      $("workspace").style.display = (hasServers && !appState.corruptConfig) ? "block" : "none";
+      $("btnEditServer").disabled = !hasServers || appState.corruptConfig;
+      $("btnDeleteServer").disabled = !hasServers || appState.corruptConfig;
 
-      if (!srv) {
+      if (!srv || appState.corruptConfig) {
         $("activeTitle").textContent = "Нет активного сервера";
         $("activeTags").innerHTML = "";
         $("topbarActions").style.visibility = "hidden";
@@ -1704,14 +1730,15 @@
           ? `<span class="badge badge-warn">РФ на сервере: ALLOW</span>`
           : `<span class="badge badge-neutral">РФ на сервере: не проверено</span>`;
 
+      const effLocalPort = appState.tunnelLocalPort || srv.panel_local_port;
       const tunnelConflict = Boolean(appState.tunnelActive && appState.tunnelOwnerIp && appState.tunnelOwnerIp !== srv.vps_ip);
       const conflictTag = tunnelConflict
-        ? `<span class="badge badge-warn">Порт ${escapeHtml(srv.panel_local_port)} занят: ${escapeHtml(appState.tunnelOwnerIp)}</span>`
+        ? `<span class="badge badge-warn">Порт ${escapeHtml(effLocalPort)} занят: ${escapeHtml(appState.tunnelOwnerIp)}</span>`
         : "";
 
       $("activeTags").innerHTML = `
         <span class="badge badge-neutral badge-mono">SNI: ${escapeHtml(srv.active_donor)}</span>
-        <span class="badge badge-neutral badge-mono">3x-ui: 127.0.0.1:${escapeHtml(srv.panel_local_port)}${escapeHtml(srv.panel_path)}</span>
+        <span class="badge badge-neutral badge-mono">3x-ui: 127.0.0.1:${escapeHtml(effLocalPort)}${escapeHtml(srv.panel_path)}</span>
         ${sshTag}
         ${ruTag}
         ${conflictTag}
@@ -1859,7 +1886,9 @@
       const parts = [];
       if (limBytes > 0) {
         const gbVal = limBytes / (1024 ** 3);
-        const qTxt = gbVal >= 0.1 ? `${Number(gbVal.toFixed(2))} GB` : `${Math.round(limBytes / (1024 ** 2))} MB`;
+        const qTxt = gbVal >= 0.1
+          ? `${Number(gbVal.toFixed(2))} GB`
+          : (limBytes >= 1024 * 1024 ? `${Math.round(limBytes / (1024 ** 2))} MB` : formatBytes(limBytes));
         parts.push(escapeHtml(qTxt));
       }
       if (expMs > 0) {
@@ -1980,7 +2009,10 @@
 
       const activeClient = allClients.find((c) => getClientKey(c) === appState.selectedClientEmail);
       if (activeClient) {
-        loadClientQr(activeClient);
+        const clientsTabActive = $("tab-clients")?.classList.contains("active");
+        if (clientsTabActive || appState.qrCache.has(activeClient.vless)) {
+          loadClientQr(activeClient);
+        }
       }
     }
 
@@ -1991,46 +2023,50 @@
 
     async function loadClientQr(client) {
       const cKey = getClientKey(client);
+      const reqSrvId = getActiveServer()?.id || "";
+      const vless = client.vless || "";
       $("selectedClientTitle").textContent = `QR-код: ${getClientLabel(client)}`;
-      $("clientVlessText").textContent = client.vless;
+      $("clientVlessText").textContent = vless;
       $("clientQrEmpty").style.display = "none";
       $("clientQrPanel").style.display = "block";
 
-      if (client._qr_svg) {
-        $("clientQrSvgBox").innerHTML = client._qr_svg;
+      if (appState.qrCache.has(vless)) {
+        $("clientQrSvgBox").innerHTML = appState.qrCache.get(vless);
         return;
       }
 
       $("clientQrSvgBox").innerHTML = `<div style="width:210px;height:210px;display:grid;place-items:center;color:#0f172a">Генерация QR...</div>`;
       try {
-        const res = await api("/api/qr", "POST", { data: client.vless });
+        const res = await api("/api/qr", "POST", { data: vless });
+        if (getActiveServer()?.id !== reqSrvId || appState.selectedClientEmail !== cKey) return;
         if (!res.ok) {
           const msg = res.error || "Ошибка генерации QR";
           $("clientQrSvgBox").innerHTML = `<div style="padding:14px;color:#b91c1c;font-size:12.5px;text-align:center">${escapeHtml(msg)}</div>`;
           showToast(msg, "bad");
           return;
         }
-        client._qr_svg = res.svg;
-        if (appState.selectedClientEmail === cKey) {
-          $("clientQrSvgBox").innerHTML = res.svg;
+        appState.qrCache.set(vless, res.svg);
+        if (appState.qrCache.size > 100) {
+          const firstKey = appState.qrCache.keys().next().value;
+          if (firstKey !== undefined) appState.qrCache.delete(firstKey);
         }
+        $("clientQrSvgBox").innerHTML = res.svg;
       } catch (e) {
+        if (getActiveServer()?.id !== reqSrvId || appState.selectedClientEmail !== cKey) return;
         const msg = e?.message || "Ошибка генерации QR";
         $("clientQrSvgBox").innerHTML = `<div style="padding:14px;color:#b91c1c;font-size:12.5px;text-align:center">${escapeHtml(msg)}</div>`;
         showToast(msg, "bad");
       }
     }
 
-    async function refreshState() {
-      const data = await api("/api/state");
-      if (!data.ok) {
-        showToast(data.error || "Ошибка загрузки состояния", "bad");
-        return;
-      }
+    function applyStatePayload(data) {
+      appState.corruptConfig = false;
+      appState.configError = "";
       appState.servers = data.servers || [];
       appState.activeId = data.active_id || "";
       appState.tunnelActive = Boolean(data.tunnel_active);
       appState.tunnelOwnerIp = data.tunnel_owner_ip || null;
+      appState.tunnelLocalPort = data.tunnel_local_port || null;
       appState.panelUrl = data.panel_url || "";
       appState.happLink = data.happ_link || "";
       appState.happQrSvg = data.happ_qr_svg || "";
@@ -2047,12 +2083,25 @@
       renderWorkspace();
     }
 
+    async function refreshState() {
+      const data = await api("/api/state");
+      if (!data.ok) {
+        appState.corruptConfig = Boolean(data.corrupt_config);
+        appState.configError = data.error || "Ошибка загрузки состояния";
+        renderWorkspace();
+        showToast(appState.configError, "bad");
+        return false;
+      }
+      applyStatePayload(data);
+      return true;
+    }
+
     async function autoSyncIfNeeded() {
       const srv = getActiveServer();
       if (!srv || !srv.ssh_key) return;
       if (appState.cachedStates[srv.id] || appState.autoImportedIds.has(srv.id)) return;
       appState.autoImportedIds.add(srv.id);
-      await importFromVps($("btnImportVps"), true);
+      await importFromVps($("btnImportVps"), true, { coalesce: true });
     }
 
     function resetActiveServerUiState() {
@@ -2073,17 +2122,21 @@
 
     async function selectServer(id) {
       if (!id || id === appState.activeId) return;
-      resetActiveServerUiState();
+      const mySeq = ++appState.selectSeq;
       try {
         const selRes = await api("/api/servers/select", "POST", { id });
+        if (mySeq !== appState.selectSeq) return;
         if (!selRes.ok) {
           showToast(selRes.error || "Ошибка переключения сервера", "bad");
           return;
         }
-        await refreshState();
+        resetActiveServerUiState();
+        applyStatePayload(selRes);
         await autoSyncIfNeeded();
       } catch (e) {
-        showToast(e?.message || "Ошибка переключения сервера", "bad");
+        if (mySeq === appState.selectSeq) {
+          showToast(e?.message || "Ошибка переключения сервера", "bad");
+        }
       }
     }
 
@@ -2111,7 +2164,10 @@
 
     async function saveServerForm(ev) {
       ev.preventDefault();
-      const rawIp = $("fIp").value.trim();
+      const rawIpInput = $("fIp").value.trim();
+      const rawIp = (rawIpInput.startsWith("[") && rawIpInput.endsWith("]") && rawIpInput.includes(":"))
+        ? rawIpInput.slice(1, -1).trim()
+        : rawIpInput;
       const rawUser = $("fSshUser").value.trim() || "root";
       const rawPath = $("fPanelPath").value.trim() || "/secret-path/";
       const rawDonor = $("fDonor").value.trim() || "www.uva.nl";
@@ -2158,17 +2214,29 @@
         active_donor: cleanDonor,
         set_active: true,
       };
-      try {
+      const prevSrv = payload.id ? appState.servers.find((s) => s.id === payload.id) : null;
+      await withButtonBusy($("btnSubmitServerForm"), "Сохранение...", async () => {
         const res = await api("/api/servers", "POST", payload);
         if (!res.ok) {
           showToast(res.error || "Ошибка сохранения сервера", "bad");
           return;
         }
         if (payload.id) {
-          delete appState.sshOkMap[payload.id];
-          delete appState.healthCache[payload.id];
-          delete appState.probeMap[payload.id];
-          appState.autoImportedIds.delete(payload.id);
+          const connChanged = !prevSrv
+            || prevSrv.vps_ip !== payload.vps_ip
+            || Number(prevSrv.vps_port) !== Number(payload.vps_port)
+            || Number(prevSrv.ssh_port) !== Number(payload.ssh_port)
+            || prevSrv.ssh_user !== payload.ssh_user
+            || (prevSrv.ssh_key || null) !== (payload.ssh_key || null)
+            || Number(prevSrv.panel_local_port) !== Number(payload.panel_local_port);
+          if (connChanged) {
+            delete appState.sshOkMap[payload.id];
+            delete appState.pendingInstallKeyMap[payload.id];
+            delete appState.healthCache[payload.id];
+            delete appState.probeMap[payload.id];
+            appState.autoImportedIds.delete(payload.id);
+            appState.tunnelLocalPort = null;
+          }
         } else {
           resetActiveServerUiState();
         }
@@ -2177,9 +2245,7 @@
         showToast(`Сервер ${savedName} сохранён`, "ok");
         await refreshState();
         await autoSyncIfNeeded();
-      } catch (e) {
-        showToast(e?.message || "Ошибка сохранения сервера", "bad");
-      }
+      });
     }
 
     async function deleteActiveServer() {
@@ -2221,29 +2287,39 @@
       });
     }
 
-    async function importFromVps(btn, silent = false) {
+    async function importFromVps(btn, silent = false, opts = {}) {
       const srv = getActiveServer();
       if (!srv) return;
       const reqId = srv.id;
-      appState.telBusy = true;
-      try {
-        await withButtonBusy(btn, "Обновляю...", async () => {
-          const res = await api("/api/servers/import", "POST", { id: reqId });
-          if (!res.ok) {
-            if (!silent && getActiveServer()?.id === reqId && handleNeedsKey(res)) return;
-            if (!silent) showToast(res.error || "Ошибка импорта с VPS", "bad");
-            return;
-          }
-          appState.sshOkMap[reqId] = true;
-          appState.telUpdatedMap[reqId] = new Date().toLocaleTimeString();
-          if (!silent) {
-            showToast(`Данные с VPS обновлены: клиентов ${(res.data.clients || []).length}`, "ok");
-          }
-          await refreshState();
-        });
-      } finally {
-        appState.telBusy = false;
+      if (opts && opts.coalesce && appState.importBusyIds.has(reqId)) {
+        return appState.importQueues[reqId];
       }
+      const prevTask = appState.importQueues[reqId] || Promise.resolve();
+      const runTask = prevTask.catch(() => {}).then(async () => {
+        appState.importBusyIds.add(reqId);
+        appState.telBusy = true;
+        try {
+          await withButtonBusy(btn, "Обновляю...", async () => {
+            const res = await api("/api/servers/import", "POST", { id: reqId });
+            if (!res.ok) {
+              if (!silent && getActiveServer()?.id === reqId && handleNeedsKey(res)) return;
+              if (!silent) showToast(res.error || "Ошибка импорта с VPS", "bad");
+              return;
+            }
+            appState.sshOkMap[reqId] = true;
+            appState.telUpdatedMap[reqId] = new Date().toLocaleTimeString();
+            if (!silent) {
+              showToast(`Данные с VPS обновлены: клиентов ${(res.data.clients || []).length}`, "ok");
+            }
+            await refreshState();
+          });
+        } finally {
+          appState.importBusyIds.delete(reqId);
+          appState.telBusy = appState.importBusyIds.size > 0;
+        }
+      });
+      appState.importQueues[reqId] = runTask;
+      return runTask;
     }
 
     async function checkSshKey(btn) {
@@ -2251,9 +2327,13 @@
       if (!srv) return;
       const reqId = srv.id;
       await withButtonBusy(btn, "Проверка SSH...", async () => {
-        const res = await api("/api/servers/ssh-check", "POST", { id: reqId });
+        const checkPayload = { id: reqId };
+        const pendingKey = appState.pendingInstallKeyMap[reqId];
+        if (pendingKey) checkPayload.install_key = pendingKey;
+        const res = await api("/api/servers/ssh-check", "POST", checkPayload);
         if (getActiveServer()?.id !== reqId) return;
         if (res.ok) {
+          delete appState.pendingInstallKeyMap[reqId];
           appState.sshOkMap[reqId] = true;
           showToast(`Беспарольный SSH работает (${res.ssh_key})`, "ok");
           await refreshState();
@@ -2276,8 +2356,13 @@
     async function launchSshInstall(btn) {
       const srv = getActiveServer();
       if (!srv) return;
+      const reqId = srv.id;
       await withButtonBusy(btn, "Запуск окна...", async () => {
-        const res = await api("/api/servers/ssh-install", "POST", { id: srv.id });
+        const res = await api("/api/servers/ssh-install", "POST", { id: reqId });
+        if (getActiveServer()?.id !== reqId) return;
+        if (res.ssh_key) {
+          appState.pendingInstallKeyMap[reqId] = res.ssh_key;
+        }
         if (res.install_cmd) {
           $("sshInstallCmdBox").textContent = res.install_cmd;
           $("sshInstallCmdBox").style.display = "block";
@@ -2287,11 +2372,11 @@
           return;
         }
         showToast(res.message || "Введите пароль root в открывшемся окне — панель подхватит ключ сама.", "info");
-        startSshAutoPoll(srv.id);
+        startSshAutoPoll(reqId, res.ssh_key || appState.pendingInstallKeyMap[reqId] || null);
       });
     }
 
-    function startSshAutoPoll(serverId) {
+    function startSshAutoPoll(serverId, installKey = null) {
       stopSshPoll();
       let tries = 0;
       const box = $("sshPollStatus");
@@ -2299,7 +2384,7 @@
       box.textContent = "Ожидаем ввод пароля в окне консоли... Проверяем готовность ключа автоматически.";
 
       const tick = async () => {
-        if (!$("sshKeyModal").classList.contains("open")) {
+        if (appState.autoTimersStopped || !$("sshKeyModal").classList.contains("open") || getActiveServer()?.id !== serverId) {
           stopSshPoll();
           return;
         }
@@ -2309,14 +2394,24 @@
           return;
         }
         try {
-          const check = await api("/api/servers/ssh-check", "POST", { id: serverId });
+          const checkPayload = { id: serverId };
+          const effKey = installKey || appState.pendingInstallKeyMap[serverId];
+          if (effKey) checkPayload.install_key = effKey;
+          const check = await api("/api/servers/ssh-check", "POST", checkPayload);
+          if (appState.autoTimersStopped || getActiveServer()?.id !== serverId) {
+            stopSshPoll();
+            return;
+          }
           if (check.ok) {
             stopSshPoll();
+            delete appState.pendingInstallKeyMap[serverId];
             appState.sshOkMap[serverId] = true;
             closeModal("sshKeyModal");
             showToast("SSH-ключ успешно привязан! Загружаю данные с VPS...", "ok");
             await importFromVps($("btnImportVps"), false);
-            await runHealthCheck($("btnRunHealth"), true);
+            if (getActiveServer()?.id === serverId) {
+              await runHealthCheck($("btnRunHealth"), true);
+            }
             return;
           }
           if (!check.needs_key) {
@@ -2340,6 +2435,12 @@
         if (getActiveServer()?.id !== reqId) return;
         appState.tunnelActive = Boolean(res.active);
         appState.tunnelOwnerIp = res.owner_ip || null;
+        if (res.local_port) {
+          appState.tunnelLocalPort = res.local_port;
+        }
+        if (res.panel_url) {
+          appState.panelUrl = res.panel_url;
+        }
         renderWorkspace();
         if (res.busy_foreign) {
           showToast(res.message || "Порт занят сторонним процессом", "bad");
@@ -2350,9 +2451,6 @@
             await open3xuiPanel(btn, true);
           }
           return;
-        }
-        if (res.panel_url) {
-          appState.panelUrl = res.panel_url;
         }
         if (res.ok && res.panel_url) {
           if ($("tunnelPendingBox")) $("tunnelPendingBox").style.display = "none";
@@ -2397,6 +2495,7 @@
           if (st.active && !st.busy_foreign && getActiveServer()?.id === reqId) {
             appState.tunnelActive = true;
             appState.tunnelOwnerIp = st.owner_ip || getActiveServer()?.vps_ip || null;
+            if (st.local_port) appState.tunnelLocalPort = st.local_port;
             if (st.panel_url) appState.panelUrl = st.panel_url;
             renderWorkspace();
             const box = $("tunnelPendingBox");
@@ -2419,15 +2518,18 @@
     async function stopTunnel(btn) {
       const srv = getActiveServer();
       if (!srv) return;
+      const reqId = srv.id;
       if (appState.tunnelPollTimer) {
         clearTimeout(appState.tunnelPollTimer);
         appState.tunnelPollTimer = null;
       }
       if ($("tunnelPendingBox")) $("tunnelPendingBox").style.display = "none";
       await withButtonBusy(btn, "Остановка...", async () => {
-        const res = await api("/api/servers/tunnel", "POST", { id: srv.id, action: "stop" });
+        const res = await api("/api/servers/tunnel", "POST", { id: reqId, action: "stop" });
+        if (getActiveServer()?.id !== reqId) return;
         appState.tunnelActive = Boolean(res.active);
         appState.tunnelOwnerIp = res.owner_ip || null;
+        appState.tunnelLocalPort = res.active ? (res.local_port || appState.tunnelLocalPort) : null;
         if (res.panel_url) appState.panelUrl = res.panel_url;
         renderWorkspace();
         showToast(res.message || "Готово", res.ok ? "ok" : "bad");
@@ -2505,8 +2607,10 @@
     async function enableSniffing(btn) {
       const srv = getActiveServer();
       if (!srv) return;
+      const reqId = srv.id;
       await withButtonBusy(btn, "Включаю...", async () => {
-        const res = await api("/api/servers/enable-sniffing", "POST", { id: srv.id });
+        const res = await api("/api/servers/enable-sniffing", "POST", { id: reqId });
+        if (getActiveServer()?.id !== reqId) return;
         if (handleNeedsKey(res)) return;
         if (!res.ok) {
           showToast(res.error || "Не удалось включить Sniffing", "bad");
@@ -2520,9 +2624,11 @@
     async function restartXui(btn) {
       const srv = getActiveServer();
       if (!srv) return;
+      const reqId = srv.id;
       if (!confirm(`Перезапустить службу x-ui на ${srv.vps_ip}? (Активные соединения переподключатся за 1-2 сек)`)) return;
       await withButtonBusy(btn, "Перезапуск...", async () => {
-        const res = await api("/api/servers/xui-restart", "POST", { id: srv.id });
+        const res = await api("/api/servers/xui-restart", "POST", { id: reqId });
+        if (getActiveServer()?.id !== reqId) return;
         if (handleNeedsKey(res)) return;
         showToast(res.ok ? res.message : (res.error || "Ошибка перезапуска"), res.ok ? "ok" : "bad");
         if (res.ok) await importFromVps($("btnImportVps"), true);
@@ -2532,10 +2638,11 @@
     async function setRuPolicy(blockRu, btn) {
       const srv = getActiveServer();
       if (!srv) return false;
+      const reqId = srv.id;
       let changed = false;
       await withButtonBusy(btn, "Применение...", async () => {
-        const res = await api("/api/servers/ru-policy", "POST", { id: srv.id, block_ru: blockRu });
-        if (handleNeedsKey(res)) return;
+        const res = await api("/api/servers/ru-policy", "POST", { id: reqId, block_ru: blockRu });
+        if (getActiveServer()?.id === reqId && handleNeedsKey(res)) return;
         if (!res.ok) {
           showToast(res.error || "Ошибка смены политики РФ", "bad");
           return;
@@ -2553,7 +2660,7 @@
       const reqId = srv.id;
       await withButtonBusy(btn, "Скачивание...", async () => {
         const res = await api("/api/servers/backup", "POST", { id: reqId });
-        if (handleNeedsKey(res)) return;
+        if (getActiveServer()?.id === reqId && handleNeedsKey(res)) return;
         if (!res.ok) {
           showToast(res.error || "Ошибка создания бэкапа", "bad");
           return;
@@ -2573,9 +2680,11 @@
     async function restoreBackup(folder, btn) {
       const srv = getActiveServer();
       if (!srv || !folder) return;
+      const reqId = srv.id;
       if (!confirm(`Восстановить базу x-ui.db на сервере ${srv.vps_ip} из копии ${folder}?\n(Текущая база на сервере сохранится в x-ui.db.pre-restore.)`)) return;
       await withButtonBusy(btn, "Откат...", async () => {
-        const res = await api("/api/servers/restore", "POST", { id: srv.id, folder });
+        const res = await api("/api/servers/restore", "POST", { id: reqId, folder });
+        if (getActiveServer()?.id !== reqId) return;
         if (handleNeedsKey(res)) return;
         if (!res.ok) {
           showToast(res.error || "Ошибка восстановления", "bad");
@@ -2589,13 +2698,15 @@
     async function addClient(btn) {
       const srv = getActiveServer();
       if (!srv) return;
+      const reqId = srv.id;
       const email = $("newClientEmail").value.trim();
       if (!email) {
         showToast("Введите имя клиента (напр. iphone)", "bad");
         return;
       }
       await withButtonBusy(btn, "Создание...", async () => {
-        const res = await api("/api/servers/client-add", "POST", { id: srv.id, email });
+        const res = await api("/api/servers/client-add", "POST", { id: reqId, email });
+        if (getActiveServer()?.id !== reqId) return;
         if (handleNeedsKey(res)) return;
         if (!res.ok) {
           showToast(res.error || "Не удалось добавить клиента", "bad");
@@ -2612,8 +2723,10 @@
     async function toggleClient(email, enable, btn) {
       const srv = getActiveServer();
       if (!srv || !email) return;
+      const reqId = srv.id;
       await withButtonBusy(btn, "...", async () => {
-        const res = await api("/api/servers/client-toggle", "POST", { id: srv.id, email, enable });
+        const res = await api("/api/servers/client-toggle", "POST", { id: reqId, email, enable });
+        if (getActiveServer()?.id !== reqId) return;
         if (handleNeedsKey(res)) return;
         if (!res.ok) {
           showToast(res.error || "Не удалось переключить клиента", "bad");
@@ -2679,16 +2792,18 @@
         return;
       }
 
+      const reqId = srv.id;
       const payload = {
-        id: srv.id,
+        id: reqId,
         email: $("limEmail").value,
         total_gb: totalGb,
         days_valid: daysValid,
         limit_ip: limitIp,
         after_first: $("limAfterFirst").checked,
       };
-      try {
+      await withButtonBusy($("btnSubmitLimitsForm"), "Сохранение...", async () => {
         const res = await api("/api/servers/client-limits", "POST", payload);
+        if (getActiveServer()?.id !== reqId) return;
         if (handleNeedsKey(res)) return;
         if (!res.ok) {
           showToast(res.error || "Ошибка сохранения лимитов", "bad");
@@ -2697,25 +2812,26 @@
         closeModal("limitsModal");
         showToast(`Лимиты для ${payload.email} сохранены`, "ok");
         await importFromVps($("btnRefreshClients"), true);
-      } catch (e) {
-        showToast(e?.message || "Ошибка сохранения лимитов", "bad");
-      }
+      });
     }
 
     async function resetClientTraffic(btn) {
       const srv = getActiveServer();
       const email = ($("limEmail").value || "").trim();
       if (!srv || !email) return;
+      const reqId = srv.id;
       if (!confirm(`Сбросить счётчик трафика (входящий и исходящий в 0) для клиента "${email}"?`)) return;
       await withButtonBusy(btn, "Сброс...", async () => {
-        const res = await api("/api/servers/client-reset-traffic", "POST", { id: srv.id, email });
+        const res = await api("/api/servers/client-reset-traffic", "POST", { id: reqId, email });
+        if (getActiveServer()?.id !== reqId) return;
         if (handleNeedsKey(res)) return;
         if (!res.ok) {
           showToast(res.error || "Не удалось сбросить трафик", "bad");
           return;
         }
         closeModal("limitsModal");
-        showToast(`Трафик клиента ${email} сброшен`, "ok");
+        const hint = res.was_disabled ? " (клиент отключён — нажмите «Отключён», чтобы снова включить)" : "";
+        showToast(`Трафик клиента ${email} сброшен${hint}`, res.was_disabled ? "warn" : "ok");
         await importFromVps($("btnRefreshClients"), true);
       });
     }
@@ -2723,9 +2839,11 @@
     async function deleteClient(email, btn) {
       const srv = getActiveServer();
       if (!srv || !email) return;
+      const reqId = srv.id;
       if (!confirm(`Удалить клиента "${email}" из VLESS inbound на VPS?`)) return;
       await withButtonBusy(btn, "...", async () => {
-        const res = await api("/api/servers/client-delete", "POST", { id: srv.id, email });
+        const res = await api("/api/servers/client-delete", "POST", { id: reqId, email });
+        if (getActiveServer()?.id !== reqId) return;
         if (handleNeedsKey(res)) return;
         if (!res.ok) {
           showToast(res.error || "Не удалось удалить клиента", "bad");
@@ -2748,6 +2866,9 @@
         appState.lastScanResults = res.results || [];
         renderScanTable();
         showToast(`Проверено доменов: ${res.count}`, "ok");
+        if (Array.isArray(res.invalid_domains) && res.invalid_domains.length) {
+          showToast(`Пропущены некорректные домены: ${res.invalid_domains.join(", ")}`, "warn");
+        }
       });
     }
 
@@ -2767,7 +2888,11 @@
         const httpStr = r.http_status
           ? (r.redirect_location ? `${r.http_status} ↗` : `${r.http_status}`)
           : "—";
-        const cdnStr = r.is_cdn ? `<span class="badge badge-bad">${escapeHtml(r.cdn_provider || "CDN")}</span>` : `<span class="badge badge-ok">Direct</span>`;
+        const cdnStr = r.is_cdn
+          ? `<span class="badge badge-bad">${escapeHtml(r.cdn_provider || "CDN")}</span>`
+          : (r.http_checked || r.http_status > 0
+              ? `<span class="badge badge-ok">Direct</span>`
+              : `<span class="badge badge-warn" title="HTTP-заголовки не получены, CDN не подтверждён">Не проверен</span>`);
         return `
           <tr>
             <td><strong>${escapeHtml(r.domain)}</strong><div style="font-size:11px;color:var(--text-dim)">${escapeHtml(r.ip || "")}</div></td>
@@ -2794,6 +2919,7 @@
     async function switchDonor(btn) {
       const srv = getActiveServer();
       if (!srv) return;
+      const reqId = srv.id;
       const domain = $("targetDonorInput").value.trim();
       const force = $("chkForceSwitch").checked;
       if (!domain) {
@@ -2801,7 +2927,8 @@
         return;
       }
       await withButtonBusy(btn, "Применяю на VPS...", async () => {
-        const res = await api("/api/servers/switch-donor", "POST", { id: srv.id, domain, force });
+        const res = await api("/api/servers/switch-donor", "POST", { id: reqId, domain, force });
+        if (getActiveServer()?.id !== reqId) return;
         if (handleNeedsKey(res)) return;
         if (!res.ok) {
           showToast(res.error || "Не удалось сменить SNI", "bad");
@@ -2822,8 +2949,10 @@
     async function saveRealitySettings(opts, btn) {
       const srv = getActiveServer();
       if (!srv) return;
+      const reqId = srv.id;
       await withButtonBusy(btn, "Применяю...", async () => {
-        const res = await api("/api/servers/reality-settings", "POST", { id: srv.id, ...opts });
+        const res = await api("/api/servers/reality-settings", "POST", { id: reqId, ...opts });
+        if (getActiveServer()?.id !== reqId) return;
         if (handleNeedsKey(res)) return;
         if (!res.ok) {
           showToast(res.error || "Не удалось обновить параметры REALITY", "bad");
@@ -2892,6 +3021,9 @@
       btn.classList.add("active");
       panel.classList.add("active");
       try { sessionStorage.setItem("rcc_active_tab", tabName); } catch (_) {}
+      if (tabName === "clients") {
+        renderClientsTable();
+      }
     }
 
     document.querySelectorAll(".tab-btn").forEach((btn) => {
@@ -2901,6 +3033,13 @@
     $("btnProbeAll").addEventListener("click", (e) => probeAllServers(e.currentTarget));
     $("btnAddServer").addEventListener("click", () => openServerModal(null));
     $("btnEmptyAdd").addEventListener("click", () => openServerModal(null));
+    $("btnRetryState").addEventListener("click", async (e) => {
+      await withButtonBusy(e.currentTarget, "Загрузка...", async () => {
+        if (await refreshState()) {
+          await autoSyncIfNeeded();
+        }
+      });
+    });
     $("btnEditServer").addEventListener("click", () => openServerModal(getActiveServer()));
     $("btnSetPanelPass").addEventListener("click", () => {
       const srv = getActiveServer();
@@ -2926,7 +3065,8 @@
     $("btnRestartXui").addEventListener("click", (e) => restartXui(e.currentTarget));
     $("btnEnableSniffing").addEventListener("click", (e) => enableSniffing(e.currentTarget));
     $("btnFixDomainStrategy").addEventListener("click", async (e) => {
-      if (await setRuPolicy(true, e.currentTarget)) {
+      const reqId = getActiveServer()?.id;
+      if (await setRuPolicy(true, e.currentTarget) && getActiveServer()?.id === reqId) {
         await importFromVps(null, true);
       }
     });
@@ -3089,10 +3229,10 @@
 
     $("btnCloseSshModal").addEventListener("click", () => closeModal("sshKeyModal"));
     $("btnLaunchSshInstallModal").addEventListener("click", (e) => launchSshInstall(e.currentTarget));
-    $("btnRecheckSshModal").addEventListener("click", async (e) => {
+    $("btnRecheckSshModal").addEventListener("click", async () => {
       closeModal("sshKeyModal");
       try {
-        await checkSshKey(e.currentTarget);
+        await checkSshKey($("btnSshCheck"));
       } catch (err) {
         showToast(err?.message || "Ошибка проверки SSH", "bad");
       }
@@ -3128,10 +3268,13 @@
         let savedTab = "";
         try { savedTab = sessionStorage.getItem("rcc_active_tab") || ""; } catch (_) {}
         if (savedTab) activateTab(savedTab);
-        await refreshState();
-        await autoSyncIfNeeded();
+        if (await refreshState()) {
+          await autoSyncIfNeeded();
+        }
       } catch (e) {
-        showToast(e.message, "bad");
+        appState.configError = e?.message || "Ошибка загрузки состояния";
+        if (!appState.servers.length) renderWorkspace();
+        showToast(appState.configError, "bad");
       }
     })();
   </script>

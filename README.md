@@ -1,6 +1,6 @@
 # 🎛️ Reality Control Center
 
-[![Version: v1.5.7](https://img.shields.io/badge/Version-v1.5.7-brightgreen.svg)](https://github.com/mnswdx/reality-control-center)
+[![Version: v1.5.8](https://img.shields.io/badge/Version-v1.5.8-brightgreen.svg)](https://github.com/mnswdx/reality-control-center)
 [![Tests](https://github.com/mnswdx/reality-control-center/actions/workflows/tests.yml/badge.svg)](https://github.com/mnswdx/reality-control-center/actions/workflows/tests.yml)
 [![License: Unlicense](https://img.shields.io/badge/License-Unlicense-blue.svg)](LICENSE)
 [![Python: 3.10+](https://img.shields.io/badge/Python-3.10+-yellow.svg)]()
@@ -187,17 +187,21 @@ reality-control-center/
 | `POST /api/servers/client-add` | Создание нового клиента VLESS-REALITY |
 | `POST /api/servers/client-toggle` | Быстрое вкл/выкл клиента без удаления |
 | `POST /api/servers/client-limits` | Настройка трафика (GB), срока действия и лимита IP |
+| `POST /api/servers/client-reset-traffic` | Сброс счётчика трафика выбранного клиента |
 | `POST /api/servers/client-delete` | Удаление клиента |
 | `POST /api/servers/ru-policy` | Включение/отключение `block russia` на сервере |
 | `POST /api/servers/switch-donor` | Смена активного SNI на сервере |
 | `POST /api/servers/reality-settings` | Смена uTLS `fingerprint` и перегенерация `shortId` |
 | `POST /api/servers/xui-restart` | Перезапуск службы `x-ui` на VPS |
 | `POST /api/servers/logs` | Получение логов `journalctl -u x-ui` и `Xray` |
+| `POST /api/servers/backups` | Список локальных бэкапов выбранного VPS |
 | `POST /api/servers/backup` | Скачивание бэкапа `x-ui.db` в `backups/` |
 | `GET /api/backup/download` | Выгрузка файла бэкапа прямо в браузер |
+| `POST /api/backups/open-folder` | Открытие папки `backups/` в проводнике ОС |
 | `POST /api/servers/restore` | Откат `x-ui.db` на VPS из выбранного бэкапа |
 | `POST /api/scan` | Сканирование пула или своих доменов на пригодность SNI |
 | `POST /api/qr` / `POST /api/qr/png` | Локальная генерация SVG и PNG QR-кодов |
+| `POST /api/happ/launch` | Открытие ссылки клиента в приложении Happ |
 | `POST /api/shutdown` | Безопасная остановка локального веб-сервера |
 
 </details>
@@ -225,6 +229,16 @@ reality-control-center/
 python -m compileall -q app.py control_center tests
 python -W default tests/test_control_center.py
 ```
+
+<details>
+<summary><b>Что нового в v1.5.8</b></summary>
+
+- **Исправление `[WinError 206]` на Windows и надёжность SSH:** удалённые Python-скрипты в `run_ssh_python` теперь передаются через `stdin` в `base64`, полностью снимая лимит длины командной строки Windows (`32 767` символов); `check_ssh_key_auth` поддерживает проверку свежепривязанного `install_key` и диагностику ключей с парольной фразой; `switch_donor_for_server` не падает при повреждённом `config.local.json`.
+- **Точность операций с `3x-ui v3.x`:** обновление лимитов (`set_client_v3_limits`) больше не затирает `flow`, `flow_override` и статус `enable` отключённых клиентов; сброс трафика учитывает `clients.enable`; добавление клиента не привязывает обратно намеренно отвязанных от `client_inbounds`; импорт не перезаписывает вручную заданный пароль панели.
+- **API, туннель и сканер:** запрещены нестандартные JSON-константы (`NaN`/`Infinity`) и нецелые значения в `/api/servers/logs`, возвращаются точные HTTP-статусы (`400`/`404`/`409`) для клиентских эндпоинтов, добавлена потокобезопасная очистка `_BACKGROUND_OPENERS` и сброс `local_port`/`panel_url` при остановке туннеля; `TunnelManager` фильтрует только процессы `ssh` на Linux/macOS, не путает `unknown` с активным туннелем и не открывает окно пароля при пустом `stderr` или смене host key; `RealityScanner` отсекает тело ответа при поиске CDN-заголовков и поддерживает IDNA/Punycode.
+- **Веб-интерфейс и защита от гонок:** добавлен экран ошибки конфигурации (`#corruptState`) с кнопкой повтора, гарды актуальности сервера (`reqId`) в мутациях и сериализация `importFromVps`; исправлены горизонтальное расположение футеров модалок, сетка 4 KPI-карточек на `1280px`, переносы URL/пароля в `.kv-val`, единая высота `.input`/`.select` (`38px`), адаптивные вкладки, placeholder'ы и единая toast-валидация форм (`novalidate`).
+
+</details>
 
 <details>
 <summary><b>Что нового в v1.5.7</b></summary>

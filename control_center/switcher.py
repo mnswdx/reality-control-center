@@ -4,6 +4,7 @@
 """
 
 import json
+import os
 import shlex
 import subprocess
 from typing import Dict, Tuple
@@ -35,6 +36,8 @@ def validate_donor_candidate(donor: str, timeout: float = 3.5) -> Tuple[bool, st
         return False, f"Донор возвращает редирект HTTP {res.http_status}{loc}. Выберите домен с прямым ответом.", res
     if res.http_status >= 400:
         return False, f"Донор отвечает ошибкой HTTP {res.http_status}. Выберите рабочий домен с кодом 2xx.", res
+    if not res.http_checked and res.http_status == 0:
+        return False, "Не удалось получить HTTP-ответ донора (проверка CDN не подтверждена).", res
     if res.score < 60:
         return False, f"Низкий скоринг пригодности ({res.score}/100 баллов).", res
     return True, "Донор прошёл все проверки и готов к применению", res
@@ -61,8 +64,7 @@ else:
     save_stream()
     conn.commit()
 
-    clients = settings.get("clients", [{}])
-    client = clients[0] if clients else {}
+    client = get_first_inbound_client(cur, inbound_id, settings)
     uid = client.get("id", "")
     email = client.get("email") or "user"
     flow = client.get("flow", "xtls-rprx-vision")
@@ -95,7 +97,7 @@ else:
         "-o", "BatchMode=yes",
         "-p", str(ssh_port),
     ]
-    if config.ssh_key:
+    if config.ssh_key and os.path.exists(config.ssh_key):
         ssh_cmd.extend(["-i", config.ssh_key, "-o", "IdentitiesOnly=yes"])
     ssh_cmd.extend(["--", f"{ssh_user}@{vps_ip}", remote_python_script])
 
@@ -109,7 +111,10 @@ else:
     out = (res.stdout or "").strip()
     err = (res.stderr or "").strip()
     if res.returncode != 0:
-        if any(m in (err + out) for m in ("Permission denied", "Authentication failed", "Host key verification failed")):
+        combined = err + "\n" + out
+        if "Host key verification failed" in combined or "REMOTE HOST IDENTIFICATION HAS CHANGED" in combined:
+            return False, f"Ключ хоста SSH для {vps_ip} изменился или не прошёл проверку. Выполните: ssh-keygen -R {vps_ip}", {}
+        if any(m in combined for m in ("Permission denied", "Authentication failed")):
             return False, "Отказано в доступе по SSH. Проверьте ключ.", {}
         return False, f"Ошибка на сервере (код {res.returncode}): {err or out}", {}
 

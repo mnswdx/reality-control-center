@@ -12,7 +12,7 @@ import signal
 import socket
 import subprocess
 import sys
-import tempfile
+import threading
 import time
 from typing import Any, List, Optional, Tuple
 import webbrowser
@@ -111,18 +111,19 @@ class TunnelManager:
 
     def _port_match_regex(self) -> re.Pattern:
         """Регулярное выражение с границами токена для точного совпадения локального порта (554 != 5541)."""
-        return re.compile(rf"(?:^|\s)(?:-L\s*)?{self.local_port}:(?:127\.0\.0\.1|localhost):\d+(?:\s|$)")
+        return re.compile(rf'(?:^|\s)["\']?(?:-L["\']?\s*["\']?)?{self.local_port}:(?:127\.0\.0\.1|localhost):\d+["\']?(?:\s|$)')
 
     @staticmethod
     def _extract_target_from_cmdline(cmdline: str) -> Optional[str]:
-        """Извлекает целевой хост из последнего destination-аргумента SSH (игнорируя '@' в путях к ключу)."""
+        """Извлекает целевой хост из последнего destination-аргумента SSH (игнорируя '@' в путях к ключу и бинарнику)."""
         if not cmdline:
             return None
         try:
-            tokens = shlex.split(cmdline, posix=(os.name != "nt"))
+            raw_tokens = shlex.split(cmdline, posix=(os.name != "nt"))
         except ValueError:
-            tokens = cmdline.split()
+            raw_tokens = cmdline.split()
 
+        tokens = [t.strip().strip("\"'") for t in raw_tokens if t.strip()]
         if tokens and tokens[0].lower().endswith(("ssh", "ssh.exe")):
             tokens = tokens[1:]
 
@@ -145,7 +146,7 @@ class TunnelManager:
             candidates.append(tok)
             idx += 1
 
-        for cand in candidates:
+        for cand in reversed(candidates):
             clean = cand.strip().strip("\"'")
             if "@" in clean and not clean.startswith("-"):
                 host_part = clean.rsplit("@", 1)[1]
@@ -153,6 +154,20 @@ class TunnelManager:
                     host_part = host_part[1:-1]
                 return host_part or None
         return None
+
+    @staticmethod
+    def _is_ssh_command(cmdline: str) -> bool:
+        """Проверяет, что исполняемый файл команды является именно клиентом ssh."""
+        if not cmdline:
+            return False
+        try:
+            tokens = shlex.split(cmdline, posix=(os.name != "nt"))
+        except ValueError:
+            tokens = cmdline.split()
+        if not tokens:
+            return False
+        exe_name = os.path.basename(tokens[0].strip().strip("\"'")).lower()
+        return exe_name in ("ssh", "ssh.exe")
 
     def _list_matching_ssh_processes(self) -> Tuple[bool, List[Tuple[int, str]]]:
         """Возвращает (успех_опроса_ОС, [(pid, cmdline)]) для SSH-процессов с точным портом panel_port."""
@@ -187,11 +202,11 @@ class TunnelManager:
                     return False, []
                 for line in (res.stdout or "").splitlines():
                     parts = line.strip().split(None, 1)
-                    if len(parts) == 2 and parts[0].isdigit() and "ssh" in parts[1] and pattern.search(parts[1]):
+                    if len(parts) == 2 and parts[0].isdigit() and self._is_ssh_command(parts[1]) and pattern.search(parts[1]):
                         matches.append((int(parts[0]), parts[1]))
             else:
                 res = subprocess.run(
-                    ["pgrep", "-af", f"{self.local_port}:127.0.0.1:"],
+                    ["pgrep", "-af", f"{self.local_port}:"],
                     capture_output=True,
                     text=True,
                     encoding="utf-8",
@@ -202,7 +217,7 @@ class TunnelManager:
                     return False, []
                 for line in (res.stdout or "").splitlines():
                     parts = line.strip().split(None, 1)
-                    if len(parts) == 2 and parts[0].isdigit() and pattern.search(parts[1]):
+                    if len(parts) == 2 and parts[0].isdigit() and self._is_ssh_command(parts[1]) and pattern.search(parts[1]):
                         matches.append((int(parts[0]), parts[1]))
             return True, matches
         except Exception:
@@ -260,11 +275,16 @@ class TunnelManager:
                 )
             self.local_port = alt_port
             reassigned_note = f"Локальный порт {orig_port} был занят — автоматически выбран свободный {alt_port}. "
-        elif state in ("self", "unknown"):
+        elif state == "self":
             msg = f"Туннель уже активен и слушает порт {self.local_port}."
             if open_browser:
                 self.open_browser()
             return True, msg
+        elif state == "unknown":
+            return (
+                False,
+                f"Локальный порт {self.local_port} уже занят, но определить процесс-владелец не удалось.",
+            )
 
         cmd = [
             "ssh",
@@ -284,42 +304,70 @@ class TunnelManager:
             if os.name == "nt":
                 creationflags = subprocess.CREATE_NEW_PROCESS_GROUP | 0x00000008  # DETACHED_PROCESS
 
-            err_text = ""
-            with tempfile.TemporaryFile() as err_tf:
-                proc = subprocess.Popen(
-                    cmd,
-                    stdout=subprocess.DEVNULL,
-                    stderr=err_tf,
-                    stdin=subprocess.DEVNULL,
-                    creationflags=creationflags,
-                )
+            err_chunks: List[bytes] = []
+            err_lock = threading.Lock()
+            proc = subprocess.Popen(
+                cmd,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                stdin=subprocess.DEVNULL,
+                creationflags=creationflags,
+            )
 
-                # Ждём до 6 сек (12 x 0.5s), чтобы превысить ConnectTimeout=5 и не конфликтовать с окном пароля
-                for _ in range(12):
-                    if proc.poll() is not None:
-                        break
-                    time.sleep(0.5)
-                    if self.is_tunnel_active():
-                        _track_detached_proc(proc)
-                        if open_browser:
-                            self.open_browser()
-                        return True, f"{reassigned_note}Туннель успешно поднят! Панель доступна на {self.get_panel_url()}"
-
-                # Останавливаем недозапущенный фоновый процесс, чтобы исключить гонку за порт/ключи
-                if proc.poll() is None:
-                    proc.terminate()
+            def _drain_stderr(stream: Any) -> None:
+                if stream is None:
+                    return
+                total = 0
+                try:
+                    while True:
+                        chunk = stream.read(1024)
+                        if not chunk:
+                            break
+                        if total < 8192:
+                            with err_lock:
+                                err_chunks.append(chunk[: max(0, 8192 - total)])
+                            total += len(chunk)
+                except Exception:
+                    pass
+                finally:
                     try:
-                        proc.wait(timeout=1.5)
-                    except subprocess.TimeoutExpired:
-                        proc.kill()
-                        proc.wait(timeout=1.5)
+                        stream.close()
+                    except Exception:
+                        pass
 
-                err_tf.seek(0)
-                err_text = err_tf.read().decode("utf-8", errors="replace").strip()
+            drain_th = threading.Thread(target=_drain_stderr, args=(getattr(proc, "stderr", None),), daemon=True)
+            drain_th.start()
+
+            # Ждём до 6 сек (12 x 0.5s), чтобы превысить ConnectTimeout=5 и не конфликтовать с окном пароля
+            for _ in range(12):
+                if proc.poll() is not None:
+                    break
+                time.sleep(0.5)
+                if self.is_tunnel_active():
+                    _track_detached_proc(proc)
+                    if open_browser:
+                        self.open_browser()
+                    return True, f"{reassigned_note}Туннель успешно поднят! Панель доступна на {self.get_panel_url()}"
+
+            # Останавливаем недозапущенный фоновый процесс, чтобы исключить гонку за порт/ключи
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=1.5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=1.5)
+
+            drain_th.join(timeout=1.0)
+            with err_lock:
+                err_text = b"".join(err_chunks).decode("utf-8", errors="replace").strip()
 
             err_low = err_text.lower()
             last_err_line = err_text.splitlines()[-1].strip() if err_text else ""
-            is_host_key_err = "host key verification failed" in err_low
+            is_host_key_err = (
+                "host key verification failed" in err_low
+                or "remote host identification has changed" in err_low
+            )
             is_auth_err = any(m in err_low for m in _AUTH_ERR_MARKERS)
             is_net_err = any(m in err_low for m in _NET_ERR_MARKERS) and not is_auth_err
 
@@ -328,7 +376,7 @@ class TunnelManager:
             if is_net_err:
                 return False, f"Сетевая ошибка SSH к {self.vps_ip}:{self.ssh_port}: {last_err_line}"
 
-            if os.name == "nt" and (is_auth_err or not err_low):
+            if os.name == "nt" and is_auth_err:
                 forward_arg = f"{self.local_port}:127.0.0.1:{self.panel_port}"
                 target_arg = f"{self.ssh_user}@{self.vps_ip}"
                 ps_script = "\n".join([

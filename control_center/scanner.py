@@ -111,11 +111,26 @@ class RealityScanner:
 
         return False, ""
 
+    @staticmethod
+    def _normalize_idna_host(domain: str) -> str:
+        """Проверяет домен на отсутствие управляющих символов и переводит Unicode-домены в Punycode (IDNA)."""
+        clean = (domain or "").strip()
+        if not clean or any(ch.isspace() or ch in ("\r", "\n", "\x00") for ch in clean):
+            raise ValueError("Некорректное имя домена")
+        if all(ord(ch) < 128 for ch in clean):
+            return clean
+        return clean.encode("idna").decode("ascii")
+
     def _probe_http1_headers(self, ip: str, domain: str, existing_ssl: Optional[ssl.SSLSocket] = None) -> Tuple[bool, int, str, bool, str]:
         """
         Отправляет HTTP/1.1 HEAD запрос в совместимом ALPN-соединении (http/1.1),
         чтобы HTTP/2-серверы не отвечали бинарным фреймом и не скрывали CDN-заголовки.
         """
+        try:
+            clean_host = self._normalize_idna_host(domain)
+        except (ValueError, UnicodeError):
+            return False, 0, "", False, ""
+
         own_sock = None
         own_ssl = existing_ssl
         try:
@@ -129,10 +144,10 @@ class RealityScanner:
                 except (AttributeError, NotImplementedError):
                     pass
                 own_sock = socket.create_connection((ip, 443), timeout=min(self.timeout, 3.0))
-                own_ssl = ctx_h1.wrap_socket(own_sock, server_hostname=domain)
+                own_ssl = ctx_h1.wrap_socket(own_sock, server_hostname=clean_host)
 
             request_bytes = (
-                f"HEAD / HTTP/1.1\r\nHost: {domain}\r\n"
+                f"HEAD / HTTP/1.1\r\nHost: {clean_host}\r\n"
                 f"User-Agent: Mozilla/5.0\r\nAccept: */*\r\nConnection: close\r\n\r\n"
             ).encode("utf-8")
             own_ssl.sendall(request_bytes)
@@ -148,7 +163,10 @@ class RealityScanner:
                     break
 
             headers_raw = response_data.decode("utf-8", errors="ignore")
-            headers_lines = headers_raw.splitlines()
+            headers_block = headers_raw.split("\r\n\r\n", 1)[0]
+            if "\r\n\r\n" not in headers_raw and "\n\n" in headers_raw:
+                headers_block = headers_raw.split("\n\n", 1)[0]
+            headers_lines = headers_block.splitlines()
             if not headers_lines or not headers_lines[0].upper().startswith("HTTP/"):
                 return False, 0, "", False, ""
 
@@ -163,7 +181,7 @@ class RealityScanner:
                     redirect_loc = h_line.split(":", 1)[1].strip()
                     break
 
-            is_cdn, provider = self._detect_cdn_from_headers(headers_raw.lower())
+            is_cdn, provider = self._detect_cdn_from_headers(headers_block.lower())
             return True, status_code, redirect_loc, is_cdn, provider
         except Exception:
             return False, 0, "", False, ""
@@ -184,8 +202,10 @@ class RealityScanner:
         """Проводит глубокую проверку домена: DNS, TCP RTT, TLS 1.3, ALPN h2, сертификат и HTTP/1.1 CDN-заголовки."""
         clean_domain = (domain or "").strip()
         result = DonorScanResult(domain=clean_domain)
-        if not clean_domain:
-            result.error_message = "Пустое имя домена"
+        try:
+            ascii_domain = self._normalize_idna_host(clean_domain)
+        except (ValueError, UnicodeError):
+            result.error_message = "Некорректное имя домена"
             result.verdict = "Некорректный домен"
             return result
 
@@ -193,11 +213,11 @@ class RealityScanner:
         try:
             addr_info = []
             try:
-                addr_info = socket.getaddrinfo(clean_domain, 443, socket.AF_INET, socket.SOCK_STREAM)
+                addr_info = socket.getaddrinfo(ascii_domain, 443, socket.AF_INET, socket.SOCK_STREAM)
             except socket.gaierror:
                 addr_info = []
             if not addr_info:
-                addr_info = socket.getaddrinfo(clean_domain, 443, socket.AF_UNSPEC, socket.SOCK_STREAM)
+                addr_info = socket.getaddrinfo(ascii_domain, 443, socket.AF_UNSPEC, socket.SOCK_STREAM)
             if not addr_info:
                 result.error_message = "DNS: IP не найден"
                 result.verdict = "Не удалось разрешить IP-адрес"
@@ -235,7 +255,7 @@ class RealityScanner:
         tls_start = time.perf_counter()
         sslobj = None
         try:
-            sslobj = ctx.wrap_socket(sock, server_hostname=domain)
+            sslobj = ctx.wrap_socket(sock, server_hostname=ascii_domain)
             result.tls_handshake_ms = round((time.perf_counter() - tls_start) * 1000.0, 2)
             result.total_rtt_ms = round(result.tcp_ping_ms + result.tls_handshake_ms, 2)
 
@@ -297,9 +317,9 @@ class RealityScanner:
                     pass
                 sslobj = None
                 sock = None
-                http_ok, status, loc, is_cdn, provider = self._probe_http1_headers(ip, domain, existing_ssl=None)
+                http_ok, status, loc, is_cdn, provider = self._probe_http1_headers(ip, ascii_domain, existing_ssl=None)
             else:
-                http_ok, status, loc, is_cdn, provider = self._probe_http1_headers(ip, domain, existing_ssl=sslobj)
+                http_ok, status, loc, is_cdn, provider = self._probe_http1_headers(ip, ascii_domain, existing_ssl=sslobj)
 
             result.http_checked = http_ok
             result.http_status = status
@@ -383,6 +403,9 @@ class RealityScanner:
         elif r.http_status >= 500:
             r.grade = "UNUSABLE"
             r.verdict = f"Непригоден для REALITY (сервер отвечает HTTP {r.http_status})"
+        elif not r.http_checked and r.http_status == 0:
+            r.grade = "RISKY"
+            r.verdict = "Рискованный (HTTP-заголовки не получены, CDN не проверен)"
         elif score >= 85 and r.http_status not in (301, 302, 307, 308) and r.http_status < 400:
             r.grade = "PERFECT"
             r.verdict = "Идеальный донор для REALITY (TLS 1.3 + h2, прямой узел)"

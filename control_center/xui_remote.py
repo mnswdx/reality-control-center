@@ -83,16 +83,81 @@ def table_exists(cur, table_name):
 def get_table_info(cur, table_name):
     return cur.execute(f'PRAGMA table_info("{table_name}")').fetchall()
 
+def is_xray_running():
+    # Ищем процесс по имени (comm) без '-f', чтобы не ловить родительский 'bash -c ...xray...'
+    try:
+        r = subprocess.run(["pgrep", "^xray"], capture_output=True, text=True)
+        return r.returncode == 0
+    except FileNotFoundError:
+        pass
+    except Exception:
+        return False
+    if os.path.isdir("/proc"):
+        my_pids = {str(os.getpid()), str(os.getppid())}
+        for entry in os.listdir("/proc"):
+            if not entry.isdigit() or entry in my_pids:
+                continue
+            try:
+                with open(f"/proc/{entry}/comm", "r", encoding="utf-8", errors="ignore") as cf:
+                    if cf.read().strip().lower().startswith("xray"):
+                        return True
+            except Exception:
+                pass
+            try:
+                exe_name = os.path.basename(os.readlink(f"/proc/{entry}/exe")).lower()
+                if exe_name.startswith("xray"):
+                    return True
+            except Exception:
+                pass
+    return False
+
+def get_first_inbound_client(cur, inbound_id, settings):
+    # Возвращает первого клиента инбаунда (поддерживает 3x-ui v3.x даже при пустом settings.clients)
+    if table_exists(cur, "clients") and table_exists(cur, "client_inbounds"):
+        c_cols = {r[1] for r in get_table_info(cur, "clients")}
+        ci_cols = {r[1] for r in get_table_info(cur, "client_inbounds")}
+        if "uuid" in c_cols and "email" in c_cols:
+            fo_sel = ", ci.flow_override" if "flow_override" in ci_cols else ""
+            fl_sel = ", c.flow" if "flow" in c_cols else ""
+            en_ord = "c.enable DESC, " if "enable" in c_cols else ""
+            row = cur.execute(
+                f"SELECT c.uuid, c.email{fl_sel}{fo_sel} FROM clients c "
+                f"JOIN client_inbounds ci ON ci.client_id = c.id "
+                f"WHERE ci.inbound_id = ? ORDER BY {en_ord}c.id ASC LIMIT 1",
+                (inbound_id,),
+            ).fetchone()
+            if row and row[0]:
+                idx = 2
+                base_flow = ""
+                if "flow" in c_cols:
+                    base_flow = str(row[idx] or "")
+                    idx += 1
+                override_flow = str(row[idx] or "") if "flow_override" in ci_cols else ""
+                return {
+                    "id": str(row[0] or ""),
+                    "email": str(row[1] or "user"),
+                    "flow": override_flow or base_flow or "xtls-rprx-vision",
+                }
+    clients = settings.get("clients") or []
+    for c in clients:
+        if isinstance(c, dict) and c.get("id"):
+            return {
+                "id": str(c.get("id") or ""),
+                "email": str(c.get("email") or "user"),
+                "flow": str(c.get("flow") or "xtls-rprx-vision"),
+            }
+    return {"id": "", "email": "user", "flow": "xtls-rprx-vision"}
+
 def sync_client_v3_tables(cur, inbound_id, c_obj, overwrite_existing=True):
     # Синхронизирует клиента с таблицами clients и client_inbounds (3x-ui v3.x), если они есть в БД.
     if not isinstance(c_obj, dict) or not table_exists(cur, "clients"):
         return
     email = str(c_obj.get("email") or "").strip()
-    if not email:
+    uid = str(c_obj.get("id") or "").strip()
+    if not email and not uid:
         return
 
     now_ms = int(time.time() * 1000)
-    uid = str(c_obj.get("id") or "")
     sub_id = str(c_obj.get("subId") or "")
     flow = str(c_obj.get("flow") or "")
     limit_ip = int(c_obj.get("limitIp") or 0)
@@ -103,7 +168,11 @@ def sync_client_v3_tables(cur, inbound_id, c_obj, overwrite_existing=True):
 
     cols_info = get_table_info(cur, "clients")
     col_names = {r[1] for r in cols_info}
-    row = cur.execute("SELECT id FROM clients WHERE email = ? LIMIT 1", (email,)).fetchone()
+    row = None
+    if email:
+        row = cur.execute("SELECT id FROM clients WHERE email = ? LIMIT 1", (email,)).fetchone()
+    if row is None and uid and "uuid" in col_names:
+        row = cur.execute("SELECT id FROM clients WHERE uuid = ? LIMIT 1", (uid,)).fetchone()
     client_row_id = row[0] if row else None
 
     if client_row_id is not None:
@@ -128,6 +197,8 @@ def sync_client_v3_tables(cur, inbound_id, c_obj, overwrite_existing=True):
                     [v for _, v in assigns] + [client_row_id],
                 )
     else:
+        if not email:
+            return
         known = {
             "email": email,
             "sub_id": sub_id,
@@ -217,6 +288,66 @@ def sync_client_v3_tables(cur, inbound_id, c_obj, overwrite_existing=True):
                     "UPDATE client_inbounds SET flow_override = ? WHERE client_id = ? AND inbound_id = ? AND (flow_override IS NULL OR flow_override = '')",
                     (flow, client_row_id, inbound_id),
                 )
+
+def set_client_v3_limits(cur, inbound_id, c_obj):
+    # Точечно обновляет только лимиты/срок/updated_at в clients (3x-ui v3.x), не затирая flow, flow_override и enable.
+    if not isinstance(c_obj, dict) or not table_exists(cur, "clients"):
+        return
+    email = str(c_obj.get("email") or "").strip()
+    uid = str(c_obj.get("id") or "").strip()
+    if not email and not uid:
+        return
+    col_names = {r[1] for r in get_table_info(cur, "clients")}
+    row = None
+    if email:
+        row = cur.execute("SELECT id FROM clients WHERE email = ? LIMIT 1", (email,)).fetchone()
+    if row is None and uid and "uuid" in col_names:
+        row = cur.execute("SELECT id FROM clients WHERE uuid = ? LIMIT 1", (uid,)).fetchone()
+    if row is None:
+        sync_client_v3_tables(cur, inbound_id, c_obj, overwrite_existing=False)
+        return
+    updates = {
+        "limit_ip": int(c_obj.get("limitIp") or 0),
+        "total_gb": int(c_obj.get("totalGB") or 0),
+        "expiry_time": int(c_obj.get("expiryTime") or 0),
+        "updated_at": int(time.time() * 1000),
+    }
+    assigns = [(k, v) for k, v in updates.items() if k in col_names]
+    if assigns:
+        set_sql = ", ".join(f'"{k}" = ?' for k, _ in assigns)
+        cur.execute(
+            f"UPDATE clients SET {set_sql} WHERE id = ?",
+            [v for _, v in assigns] + [row[0]],
+        )
+
+def set_client_v3_enable(cur, inbound_id, c_obj, want_enable):
+    # Точечно обновляет только enable/updated_at в clients (3x-ui v3.x), не затирая total_gb/limit_ip/expiry_time.
+    if not isinstance(c_obj, dict) or not table_exists(cur, "clients"):
+        return
+    email = str(c_obj.get("email") or "").strip()
+    uid = str(c_obj.get("id") or "").strip()
+    if not email and not uid:
+        return
+    col_names = {r[1] for r in get_table_info(cur, "clients")}
+    row = None
+    if email:
+        row = cur.execute("SELECT id FROM clients WHERE email = ? LIMIT 1", (email,)).fetchone()
+    if row is None and uid and "uuid" in col_names:
+        row = cur.execute("SELECT id FROM clients WHERE uuid = ? LIMIT 1", (uid,)).fetchone()
+    if row is None:
+        sync_client_v3_tables(cur, inbound_id, c_obj, overwrite_existing=False)
+        return
+    assigns = []
+    if "enable" in col_names:
+        assigns.append(("enable", 1 if want_enable else 0))
+    if "updated_at" in col_names:
+        assigns.append(("updated_at", int(time.time() * 1000)))
+    if assigns:
+        set_sql = ", ".join(f'"{k}" = ?' for k, _ in assigns)
+        cur.execute(
+            f"UPDATE clients SET {set_sql} WHERE id = ?",
+            [v for _, v in assigns] + [row[0]],
+        )
 
 def delete_client_v3_tables(cur, inbound_id, target):
     # Удаляет привязку к inbound (и саму запись, если других связей не осталось) в 3x-ui v3.x.
@@ -319,7 +450,7 @@ def start_xui_and_verify():
     xray_ok = False
     for attempt in range(3):
         xui_act = subprocess.run(["systemctl", "is-active", "x-ui"], capture_output=True, text=True).stdout.strip() == "active"
-        xray_ok = subprocess.run(["pgrep", "-f", "xray"], capture_output=True, text=True).returncode == 0
+        xray_ok = is_xray_running()
         if xui_act and xray_ok:
             break
         if attempt < 2:
@@ -334,7 +465,13 @@ if not os.path.exists(db_path):
     print(json.dumps({"ok": False, "error": "База /etc/x-ui/x-ui.db не найдена"}, ensure_ascii=False))
     sys.exit(0)
 
-subprocess.run(["systemctl", "stop", "x-ui"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+_xui_stopped = False
+def stop_xui_for_write():
+    global _xui_stopped
+    if not _xui_stopped:
+        subprocess.run(["systemctl", "stop", "x-ui"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        _xui_stopped = True
+
 conn = None
 _out_payload = None
 def emit(obj):
@@ -359,11 +496,12 @@ finally:
             conn.close()
         except Exception:
             pass
-    xui_act, xray_ok, err_txt = start_xui_and_verify()
-    if not xui_act and (_out_payload is None or _out_payload.get("ok")):
-        _out_payload = {"ok": False, "error": f"Служба x-ui не запустилась после изменения: {err_txt or 'проверьте логи'}"}
-    elif not xray_ok and (_out_payload is None or _out_payload.get("ok")):
-        _out_payload = {"ok": False, "error": "Служба x-ui запущена, но процесс xray не стартовал (проверьте конфигурацию и журнал)."}
+    if _xui_stopped:
+        xui_act, xray_ok, err_txt = start_xui_and_verify()
+        if not xui_act and (_out_payload is None or _out_payload.get("ok")):
+            _out_payload = {"ok": False, "error": f"Служба x-ui не запустилась после изменения: {err_txt or 'проверьте логи'}"}
+        elif not xray_ok and (_out_payload is None or _out_payload.get("ok")):
+            _out_payload = {"ok": False, "error": "Служба x-ui запущена, но процесс xray не стартовал (проверьте конфигурацию и журнал)."}
 
 if _out_payload is None:
     _out_payload = {"ok": False, "error": "Операция не вернула результат."}
@@ -372,7 +510,7 @@ print(json.dumps(_out_payload, ensure_ascii=False))
 
 
 def build_xui_mutation_script(mutation_body: str, need_inbound: bool = True) -> str:
-    """Собирает атомарный удалённый Python-скрипт мутации x-ui.db с гарантированным try/except и стартом x-ui/xray."""
+    """Собирает атомарный удалённый Python-скрипт мутации x-ui.db с отложенной остановкой и проверкой x-ui/xray."""
     clean_body = mutation_body.strip("\n")
     if need_inbound:
         inner = (
@@ -386,12 +524,15 @@ def build_xui_mutation_script(mutation_body: str, need_inbound: bool = True) -> 
             "    sniffing = safe_json_loads(sniffing_raw, \"inbounds.sniffing\", allow_empty=True)\n"
             "\n"
             "    def save_settings():\n"
+            "        stop_xui_for_write()\n"
             "        cur.execute(\"UPDATE inbounds SET settings = ? WHERE id = ?\", (json.dumps(settings), inbound_id))\n"
             "\n"
             "    def save_stream():\n"
+            "        stop_xui_for_write()\n"
             "        cur.execute(\"UPDATE inbounds SET stream_settings = ? WHERE id = ?\", (json.dumps(stream), inbound_id))\n"
             "\n"
             "    def save_sniffing(new_sn):\n"
+            "        stop_xui_for_write()\n"
             "        cur.execute(\"UPDATE inbounds SET sniffing = ? WHERE id = ?\", (json.dumps(new_sn), inbound_id))\n"
             "\n"
             + "\n".join(f"    {line}" if line.strip() else "" for line in clean_body.splitlines())

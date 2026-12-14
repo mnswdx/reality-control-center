@@ -56,7 +56,7 @@ class TestStaticAndVersions(unittest.TestCase):
             ast.parse(pf.read_text(encoding="utf-8"), filename=str(pf))
 
     def test_version_consistency(self) -> None:
-        self.assertEqual(control_center.__version__, "1.5.7")
+        self.assertEqual(control_center.__version__, "1.5.8")
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
         self.assertIn(f"v{control_center.__version__}", readme)
         html_raw = (ROOT / "control_center" / "static" / "index.html").read_text(encoding="utf-8")
@@ -706,7 +706,8 @@ finally:
 """
         sub_env = {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
         res = _REAL_SUBPROCESS_RUN(
-            [sys.executable, "-c", harness],
+            [sys.executable, "-"],
+            input=harness,
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -823,14 +824,14 @@ finally:
                 self.assertTrue(ok_sw, msg_sw)
                 self.assertEqual(creds_sw["sni"], "www.tudelft.nl")
 
-                # Битый JSON в inbound=2 -> switcher возвращает чистый JSON ok=False вместо traceback + поднимает x-ui
+                # Битый JSON в inbound=2 -> switcher возвращает чистый JSON ok=False вместо traceback и не останавливает x-ui до записи
                 bad_db = td_path / "broken_json.db"
                 self._create_sample_xui_db(bad_db, wal=True, broken_settings=True)
 
                 def _fake_ssh_bad(cmd, **kw):
                     script_body = cmd[-1].split("<< 'EOF'\n", 1)[1].rsplit("\nEOF", 1)[0]
                     res, _, calls = self._exec_remote_on_local_db(script_body, bad_db, td_path, ["www.uva.nl"], xui_initially_active=False)
-                    self.assertIn(["systemctl", "start"], calls)
+                    self.assertNotIn(["systemctl", "stop"], calls)
                     return subprocess.CompletedProcess(cmd, res.returncode, stdout=res.stdout, stderr=res.stderr)
 
                 with mock.patch("control_center.switcher.subprocess.run", side_effect=_fake_ssh_bad):
@@ -1108,9 +1109,8 @@ finally:
         self.assertEqual(m_ps.call_args[0][0][0], "ps")
 
         class _FakeDeadProc:
-            def __init__(self, stderr_file, text_bytes):
-                stderr_file.write(text_bytes)
-                stderr_file.flush()
+            def __init__(self, text_bytes):
+                self.stderr = io.BytesIO(text_bytes)
 
             def poll(self):
                 return 255
@@ -1118,12 +1118,15 @@ finally:
             def terminate(self):
                 pass
 
+            def kill(self):
+                pass
+
             def wait(self, timeout=None):
                 return 255
 
         with mock.patch.object(tm_mac, "_inspect_port_owner", return_value=("free", None)), \
              mock.patch.object(tm_mac, "is_tunnel_active", return_value=False), \
-             mock.patch("control_center.tunnel.subprocess.Popen", side_effect=lambda *a, **kw: _FakeDeadProc(kw["stderr"], b"ssh: connect to host 203.0.113.10 port 22: Connection timed out\n")):
+             mock.patch("control_center.tunnel.subprocess.Popen", side_effect=lambda *a, **kw: _FakeDeadProc(b"ssh: connect to host 203.0.113.10 port 22: Connection timed out\n")):
             ok_tun, msg_tun = tm_mac.start_tunnel(open_browser=False)
         self.assertFalse(ok_tun)
         self.assertFalse(msg_tun.startswith("NEEDS_PASSWORD|"))
@@ -1370,6 +1373,759 @@ finally:
                     self.assertNotIn("block russia domains", ru_tags_off)
                 finally:
                     conn.close()
+
+    def test_v157_audit_fixes_regressions(self) -> None:
+        """Регрессионные проверки исправлений аудита v1.5.7."""
+        import control_center.xui_remote as xr_mod
+
+        # 1. 3x-ui v3.x: toggle не затирает лимиты; import отдаёт приоритет таблицам v3;
+        # switcher находит первого клиента при пустом settings.clients; ошибки валидации не останавливают x-ui
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            db_path = td_path / "x-ui-v3-audit.db"
+            self._create_sample_xui_db(db_path, wal=False)
+
+            conn = sqlite3.connect(str(db_path))
+            try:
+                conn.execute(
+                    """
+                    CREATE TABLE clients (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        email TEXT NOT NULL UNIQUE,
+                        sub_id TEXT NOT NULL,
+                        uuid TEXT NOT NULL,
+                        password TEXT NOT NULL,
+                        auth TEXT NOT NULL,
+                        flow TEXT NOT NULL,
+                        security TEXT NOT NULL,
+                        reverse TEXT NOT NULL,
+                        wg_devices TEXT,
+                        wg_device_limit INTEGER DEFAULT 0,
+                        wg_private_key TEXT NOT NULL,
+                        wg_public_key TEXT NOT NULL,
+                        wg_allowed_ips TEXT NOT NULL,
+                        wg_pre_shared_key TEXT NOT NULL,
+                        wg_keep_alive INTEGER DEFAULT 0,
+                        wg_keep_alive_range TEXT DEFAULT '',
+                        wg_forwarded_ports TEXT NOT NULL,
+                        secret TEXT NOT NULL,
+                        ad_tag TEXT DEFAULT '',
+                        limit_ip INTEGER NOT NULL,
+                        limit_hwid INTEGER DEFAULT 0,
+                        total_gb INTEGER NOT NULL,
+                        expiry_time INTEGER NOT NULL,
+                        enable NUMERIC DEFAULT 1,
+                        tg_id INTEGER NOT NULL,
+                        group_name TEXT DEFAULT '',
+                        comment TEXT NOT NULL,
+                        reset INTEGER DEFAULT 0,
+                        reset_day INTEGER DEFAULT 0,
+                        reset_weekday INTEGER DEFAULT 0,
+                        reset_max INTEGER DEFAULT 0,
+                        traffic_reset TEXT DEFAULT 'never',
+                        traffic_reset_day INTEGER DEFAULT 1,
+                        created_at INTEGER NOT NULL,
+                        updated_at INTEGER NOT NULL,
+                        sync_orphaned_at INTEGER DEFAULT 0,
+                        sync_orphaned_by INTEGER DEFAULT 0
+                    )
+                    """
+                )
+                conn.execute(
+                    """
+                    CREATE TABLE client_inbounds (
+                        client_id INTEGER NOT NULL,
+                        inbound_id INTEGER NOT NULL,
+                        flow_override TEXT NOT NULL,
+                        created_at INTEGER NOT NULL,
+                        PRIMARY KEY (client_id, inbound_id)
+                    )
+                    """
+                )
+                # Устаревший/неполный объект в settings.clients (без totalGB/limitIp/expiryTime и со старым flow)
+                inb2_settings = json.loads(conn.execute("SELECT settings FROM inbounds WHERE id=2").fetchone()[0])
+                inb2_settings["clients"] = [{
+                    "id": "uuid-v3-keep",
+                    "email": "v3_keep",
+                    "flow": "",
+                    "enable": True,
+                }]
+                conn.execute("UPDATE inbounds SET settings=? WHERE id=2", (json.dumps(inb2_settings),))
+                # Актуальные данные в таблице clients + client_inbounds
+                conn.execute(
+                    "INSERT INTO clients (email, sub_id, uuid, password, auth, flow, security, reverse, wg_private_key, wg_public_key, wg_allowed_ips, wg_pre_shared_key, wg_forwarded_ports, secret, limit_ip, total_gb, expiry_time, enable, tg_id, comment, created_at, updated_at) "
+                    "VALUES (?, ?, ?, '', '', 'xtls-rprx-vision', '', '', '', '', '', '', '', '', 4, ?, 1900000000000, 1, 0, '', 1000, 1000)",
+                    ("v3_keep", "subkeep1", "uuid-v3-keep", 10 * (1024 ** 3)),
+                )
+                cid = conn.execute("SELECT id FROM clients WHERE email='v3_keep'").fetchone()[0]
+                conn.execute("INSERT INTO client_inbounds (client_id, inbound_id, flow_override, created_at) VALUES (?, 2, 'xtls-rprx-vision', 1000)", (cid,))
+                conn.commit()
+            finally:
+                conn.close()
+
+            srv = cfg_mod.ServerProfile(id="s-aud", name="Audit", vps_ip="203.0.113.30")
+            recorded_calls: list = []
+
+            def _fake_json_rec(profile, py_code, args=None, timeout=25):
+                res, payload, calls = self._exec_remote_on_local_db(py_code, db_path, td_path, args or [])
+                self.assertEqual(res.returncode, 0, res.stderr)
+                recorded_calls.append(calls)
+                return payload
+
+            with mock.patch("control_center.vps_ops._run_vps_json", side_effect=_fake_json_rec), \
+                 mock.patch("control_center.vps_ops.update_existing_server_fields"):
+                # A) toggle_client_on_server НЕ затирает total_gb, limit_ip, expiry_time в clients
+                tog_off = vps_ops.toggle_client_on_server(srv, "v3_keep", False)
+                self.assertTrue(tog_off["ok"], tog_off)
+                conn = sqlite3.connect(str(db_path))
+                try:
+                    row = conn.execute("SELECT enable, total_gb, limit_ip, expiry_time FROM clients WHERE email='v3_keep'").fetchone()
+                    self.assertEqual(row, (0, 10 * (1024 ** 3), 4, 1900000000000))
+                finally:
+                    conn.close()
+
+                # B) import_server_state отдаёт приоритет актуальным полям из clients/client_inbounds
+                imp = vps_ops.import_server_state(srv)
+                self.assertTrue(imp["ok"], imp)
+                cl = next(c for c in imp["data"]["clients"] if c["email"] == "v3_keep")
+                self.assertEqual(cl["flow"], "xtls-rprx-vision")
+                self.assertEqual(cl["totalGB"], 10 * (1024 ** 3))
+                self.assertEqual(cl["limitIp"], 4)
+                self.assertEqual(cl["expiryTime"], 1900000000000)
+                self.assertFalse(cl["enable"])
+
+                # C) Ошибка валидации до записи (удаление последнего клиента / дубль) НЕ останавливает x-ui
+                recorded_calls.clear()
+                rm_last = vps_ops.remove_client_on_server(srv, "v3_keep")
+                self.assertFalse(rm_last["ok"])
+                self.assertNotIn(["systemctl", "stop"], recorded_calls[-1])
+
+                recorded_calls.clear()
+                dup_add = vps_ops.add_client_on_server(srv, "v3_keep")
+                self.assertFalse(dup_add["ok"])
+                self.assertNotIn(["systemctl", "stop"], recorded_calls[-1])
+
+                # D) reset_client_traffic_on_server сообщает was_disabled=True для отключённого клиента
+                rst_res = vps_ops.reset_client_traffic_on_server(srv, "v3_keep")
+                self.assertTrue(rst_res["ok"], rst_res)
+                self.assertTrue(rst_res.get("was_disabled"))
+
+            # E) switcher находит клиента в v3-таблицах даже при полностью пустом settings.clients
+            conn = sqlite3.connect(str(db_path))
+            try:
+                inb2_settings = json.loads(conn.execute("SELECT settings FROM inbounds WHERE id=2").fetchone()[0])
+                inb2_settings["clients"] = []
+                conn.execute("UPDATE inbounds SET settings=? WHERE id=2", (json.dumps(inb2_settings),))
+                conn.commit()
+            finally:
+                conn.close()
+
+            def _fake_sw_v3(cmd, **kw):
+                script_body = cmd[-1].split("<< 'EOF'\n", 1)[1].rsplit("\nEOF", 1)[0]
+                res, _, _ = self._exec_remote_on_local_db(script_body, db_path, td_path, ["www.tudelft.nl"])
+                return subprocess.CompletedProcess(cmd, res.returncode, stdout=res.stdout, stderr=res.stderr)
+
+            with mock.patch("control_center.config.get_local_config_path", return_value=str(td_path / "no_cfg.json")), \
+                 mock.patch("control_center.switcher.subprocess.run", side_effect=_fake_sw_v3):
+                ok_sw, msg_sw, creds_sw = sw_mod.apply_donor_on_server(cfg_mod.RadarConfig(vps_ip="203.0.113.30"), "www.tudelft.nl")
+            self.assertTrue(ok_sw, msg_sw)
+            self.assertEqual(creds_sw["uuid"], "uuid-v3-keep")
+            self.assertEqual(creds_sw["flow"], "xtls-rprx-vision")
+
+        # 2. В удалённых скриптах используется pgrep "^xray" вместо "pgrep -f xray"
+        sample_script = xr_mod.build_xui_mutation_script("print('{}')")
+        self.assertIn('"^xray"', sample_script)
+        self.assertNotIn('"-f", "xray"', sample_script)
+        vps_src = (ROOT / "control_center" / "vps_ops.py").read_text(encoding="utf-8")
+        self.assertNotIn('"-f", "xray"', vps_src)
+
+        # 3. Host key verification failed не путается с needs_key=True
+        srv_hk = cfg_mod.ServerProfile(id="s-hk", name="HK", vps_ip="203.0.113.31")
+        hk_err = subprocess.CompletedProcess(["ssh"], 255, stdout="", stderr="Host key verification failed.\nREMOTE HOST IDENTIFICATION HAS CHANGED!")
+        with mock.patch("control_center.vps_ops.subprocess.run", return_value=hk_err):
+            res_hk = vps_ops.run_ssh_python(srv_hk, "print(1)")
+        self.assertFalse(res_hk["ok"])
+        self.assertFalse(res_hk["needs_key"])
+        self.assertTrue(res_hk.get("host_key_mismatch"))
+        self.assertIn("ssh-keygen -R", res_hk["error"])
+
+        with mock.patch("control_center.switcher.subprocess.run", return_value=hk_err):
+            ok_sw_hk, err_sw_hk, _ = sw_mod.apply_donor_on_server(cfg_mod.RadarConfig(vps_ip="203.0.113.31"), "www.tudelft.nl")
+        self.assertFalse(ok_sw_hk)
+        self.assertIn("ssh-keygen -R", err_sw_hk)
+
+        # 4. Scanner: непроверенный HTTP -> RISKY; очистка пробелов в домене; отказ при switch_donor(force=False)
+        sc = sc_mod.RealityScanner(timeout=1.0)
+        unverified_res = sc_mod.DonorScanResult(
+            domain="unverified.example",
+            ip="198.51.100.5",
+            is_accessible=True,
+            tls_version="TLSv1.3",
+            supports_tls13=True,
+            alpn_selected="h2",
+            supports_h2=True,
+            total_rtt_ms=25.0,
+            is_cdn=False,
+            http_checked=False,
+            http_status=0,
+        )
+        sc._calculate_score(unverified_res)
+        self.assertEqual(unverified_res.grade, "RISKY")
+        self.assertIn("HTTP", unverified_res.verdict)
+
+        with mock.patch("control_center.switcher.RealityScanner.check_single_domain", return_value=unverified_res):
+            ok_cand, reason_cand, _ = sw_mod.validate_donor_candidate("unverified.example")
+        self.assertFalse(ok_cand)
+        self.assertIn("HTTP", reason_cand)
+
+        with mock.patch("control_center.vps_ops.RealityScanner.check_single_domain", return_value=unverified_res):
+            sw_unv = vps_ops.switch_donor_for_server(srv_hk, "unverified.example", force=False)
+        self.assertFalse(sw_unv["ok"])
+        self.assertIn("HTTP", sw_unv["error"])
+
+        seen_sni: list = []
+
+        def _fake_wrap_sock(sock, server_hostname=None):
+            seen_sni.append(server_hostname)
+            raise OSError("stop after sni")
+
+        with mock.patch("socket.getaddrinfo", return_value=[(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("198.51.100.5", 443))]), \
+             mock.patch("socket.create_connection", return_value=mock.MagicMock()), \
+             mock.patch.object(ssl.SSLContext, "wrap_socket", side_effect=_fake_wrap_sock):
+            res_trim = sc.check_single_domain("  www.example.org  ")
+        self.assertEqual(res_trim.domain, "www.example.org")
+        self.assertEqual(seen_sni, ["www.example.org"])
+
+        # 5. TunnelManager: парсинг Windows CommandLine с кавычками и @ в путях
+        cmdline_win = r'"C:\Users\bob@corp\ssh.exe" -N -i "C:\Users\bob@corp\id_ed25519" -L "5541:127.0.0.1:5541" root@203.0.113.10'
+        self.assertEqual(tun_mod.TunnelManager._extract_target_from_cmdline(cmdline_win), "203.0.113.10")
+        tm_win = tun_mod.TunnelManager(vps_ip="203.0.113.10", panel_port=5541)
+        self.assertIsNotNone(tm_win._port_match_regex().search(cmdline_win))
+
+        # 6. normalize_panel_path + _is_trusted_host/origin_header
+        for bad_path in ("/sec?q=1", "/sec#frag", "/sec path", r"/sec\path"):
+            with self.assertRaises(ValueError):
+                cfg_mod.normalize_panel_path(bad_path)
+
+        self.assertTrue(web_srv._is_trusted_host_header("127.0.0.1", 80))
+        self.assertTrue(web_srv._is_trusted_origin_header("http://127.0.0.1", 80))
+        self.assertFalse(web_srv._is_trusted_host_header("127.0.0.1:18765/evil", 18765))
+        self.assertFalse(web_srv._is_trusted_host_header("user@127.0.0.1:18765", 18765))
+        self.assertFalse(web_srv._is_trusted_origin_header("http://user@127.0.0.1:18765", 18765))
+
+        # 7. HTTP-контракты web_server: restore 400/403/404, corrupt_config 500, scan invalid_domains, обновление vless в кэше
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            cfg_file = td_path / "config.local.json"
+            bdir = td_path / "backups"
+            bdir.mkdir(exist_ok=True)
+            with mock.patch("control_center.config.get_local_config_path", return_value=str(cfg_file)):
+                s1 = cfg_mod.ServerProfile(id="srv-http", name="Node H", vps_ip="198.51.100.55", vps_port=443, active_donor="www.uva.nl")
+                cfg_mod.upsert_server(s1)
+                srv_app = web_srv.create_server(ROOT, port=_ephemeral_free_port())
+                srv_app.backups_dir = bdir
+                srv_app.server_cache["srv-http"] = {
+                    "inbound": {
+                        "sni": "www.uva.nl",
+                        "port": 443,
+                        "pbk": "PUBKEY123",
+                        "fp": "chrome",
+                        "sid": "aaaa1111",
+                        "remark": "Reality",
+                    },
+                    "clients": [
+                        {"id": "11111111-1111-1111-1111-111111111111", "email": "alice", "flow": "xtls-rprx-vision", "vless": "vless://old"}
+                    ],
+                }
+                th = threading.Thread(target=srv_app.httpd.serve_forever, daemon=True)
+                th.start()
+                try:
+                    direct_open = urllib.request.build_opener(urllib.request.ProxyHandler({})).open
+
+                    def _post(path: str, payload: dict):
+                        req = urllib.request.Request(
+                            f"http://127.0.0.1:{srv_app.port}{path}",
+                            data=json.dumps(payload).encode("utf-8"),
+                            headers={"X-Radar-Token": srv_app.token, "Content-Type": "application/json"},
+                            method="POST",
+                        )
+                        try:
+                            with direct_open(req, timeout=3) as r:
+                                return r.status, json.loads(r.read().decode("utf-8"))
+                        except urllib.error.HTTPError as exc:
+                            try:
+                                return exc.code, json.loads(exc.read().decode("utf-8"))
+                            finally:
+                                exc.close()
+
+                    # restore status codes: 400, 403, 404
+                    st400, _ = _post("/api/servers/restore", {"id": "srv-http", "folder": ""})
+                    self.assertEqual(st400, 400)
+                    st403, _ = _post("/api/servers/restore", {"id": "srv-http", "folder": "other_server_20260101"})
+                    self.assertEqual(st403, 403)
+                    st404, _ = _post("/api/servers/restore", {"id": "srv-http", "folder": "198_51_100_55_20260101"})
+                    self.assertEqual(st404, 404)
+
+                    # reality-settings и switch-donor обновляют vless в кэше
+                    with mock.patch("control_center.vps_ops.update_reality_settings_on_server", return_value={"ok": True, "fp": "firefox", "sid": "bbbb2222"}):
+                        st_rs, js_rs = _post("/api/servers/reality-settings", {"id": "srv-http", "fingerprint": "firefox", "regenerate_sid": True})
+                    self.assertEqual(st_rs, 200)
+                    self.assertTrue(js_rs["ok"])
+                    vless_after_rs = srv_app.server_cache["srv-http"]["clients"][0]["vless"]
+                    self.assertIn("fp=firefox", vless_after_rs)
+                    self.assertIn("sid=bbbb2222", vless_after_rs)
+
+                    with mock.patch("control_center.vps_ops.switch_donor_for_server", return_value={"ok": True, "sni": "www.tudelft.nl"}):
+                        st_sw, js_sw = _post("/api/servers/switch-donor", {"id": "srv-http", "domain": "www.tudelft.nl"})
+                    self.assertEqual(st_sw, 200)
+                    self.assertTrue(js_sw["ok"])
+                    self.assertIn("sni=www.tudelft.nl", srv_app.server_cache["srv-http"]["clients"][0]["vless"])
+
+                    # /api/scan возвращает invalid_domains
+                    fake_scan_item = sc_mod.DonorScanResult(domain="www.tudelft.nl", is_accessible=True, supports_tls13=True, grade="PERFECT", score=95, http_checked=True, http_status=200)
+                    with mock.patch("control_center.web_server.RealityScanner.scan_domain_list", return_value=[fake_scan_item]):
+                        st_sc, js_sc = _post("/api/scan", {"domains": "www.tudelft.nl, bad_domain!!!"})
+                    self.assertEqual(st_sc, 200)
+                    self.assertEqual(js_sc.get("invalid_domains"), ["bad_domain!!!"])
+
+                    # GET /api/state при битом конфиге возвращает 500 + corrupt_config=True
+                    cfg_file.write_text("{broken json", encoding="utf-8")
+                    req_st = urllib.request.Request(f"http://127.0.0.1:{srv_app.port}/api/state", headers={"X-Radar-Token": srv_app.token})
+                    try:
+                        with direct_open(req_st, timeout=3):
+                            self.fail("Ожидался HTTP 500 при битом конфиге")
+                    except urllib.error.HTTPError as exc:
+                        try:
+                            self.assertEqual(exc.code, 500)
+                            body_err = json.loads(exc.read().decode("utf-8"))
+                            self.assertTrue(body_err.get("corrupt_config"))
+                        finally:
+                            exc.close()
+
+                    _post("/api/shutdown", {})
+                    th.join(timeout=3)
+                finally:
+                    if srv_app.httpd:
+                        srv_app.httpd.server_close()
+
+        # 8. Контракты index.html после правок аудита v1.5.7
+        html_raw = (ROOT / "control_center" / "static" / "index.html").read_text(encoding="utf-8")
+        for marker in (
+            ".toast.warn",
+            r'pattern="[A-Za-z_][A-Za-z0-9_.\-]{0,31}"',
+            "btnSubmitServerForm",
+            "btnSubmitLimitsForm",
+            "qrCache",
+            "Не проверен",
+            "was_disabled",
+            "tunnelLocalPort",
+        ):
+            self.assertIn(marker, html_raw)
+
+    def test_v158_second_audit_fixes_regressions(self) -> None:
+        """Регрессионные проверки исправлений второго комплексного QA-аудита."""
+        # 1. 3x-ui v3.x: update_client_limits_on_server сохраняет flow/enable;
+        # reset_client_traffic_on_server видит was_disabled из таблицы clients;
+        # add_client_on_server не привязывает повторно отвязанного detached_u;
+        # import_server_state не перезаписывает заполненный panel_password.
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            db_path = td_path / "x-ui-v3-audit2.db"
+            self._create_sample_xui_db(db_path, wal=False)
+
+            conn = sqlite3.connect(str(db_path))
+            try:
+                conn.execute(
+                    """
+                    CREATE TABLE clients (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        email TEXT NOT NULL UNIQUE,
+                        sub_id TEXT NOT NULL,
+                        uuid TEXT NOT NULL,
+                        password TEXT NOT NULL,
+                        auth TEXT NOT NULL,
+                        flow TEXT NOT NULL,
+                        security TEXT NOT NULL,
+                        reverse TEXT NOT NULL,
+                        wg_private_key TEXT NOT NULL,
+                        wg_public_key TEXT NOT NULL,
+                        wg_allowed_ips TEXT NOT NULL,
+                        wg_pre_shared_key TEXT NOT NULL,
+                        wg_forwarded_ports TEXT NOT NULL,
+                        secret TEXT NOT NULL,
+                        limit_ip INTEGER NOT NULL,
+                        total_gb INTEGER NOT NULL,
+                        expiry_time INTEGER NOT NULL,
+                        enable INTEGER NOT NULL,
+                        tg_id INTEGER NOT NULL,
+                        comment TEXT NOT NULL,
+                        created_at INTEGER NOT NULL,
+                        updated_at INTEGER NOT NULL
+                    )
+                    """
+                )
+                conn.execute(
+                    """
+                    CREATE TABLE client_inbounds (
+                        client_id INTEGER NOT NULL,
+                        inbound_id INTEGER NOT NULL,
+                        flow_override TEXT NOT NULL,
+                        created_at INTEGER NOT NULL,
+                        PRIMARY KEY (client_id, inbound_id)
+                    )
+                    """
+                )
+                inb2_settings = json.loads(conn.execute("SELECT settings FROM inbounds WHERE id=2").fetchone()[0])
+                inb2_settings["clients"] = [
+                    {"id": "uuid-v3-keep", "email": "v3_keep", "flow": "", "enable": True},
+                    {"id": "uuid-detached", "email": "detached_u", "flow": "", "enable": True},
+                ]
+                conn.execute("UPDATE inbounds SET settings=? WHERE id=2", (json.dumps(inb2_settings),))
+                conn.execute(
+                    "INSERT INTO clients (email, sub_id, uuid, password, auth, flow, security, reverse, wg_private_key, wg_public_key, wg_allowed_ips, wg_pre_shared_key, wg_forwarded_ports, secret, limit_ip, total_gb, expiry_time, enable, tg_id, comment, created_at, updated_at) "
+                    "VALUES (?, ?, ?, '', '', 'xtls-rprx-vision', '', '', '', '', '', '', '', '', 2, ?, 1900000000000, 0, 0, '', 1000, 1000)",
+                    ("v3_keep", "subkeep1", "uuid-v3-keep", 10 * (1024 ** 3)),
+                )
+                conn.execute(
+                    "INSERT INTO clients (email, sub_id, uuid, password, auth, flow, security, reverse, wg_private_key, wg_public_key, wg_allowed_ips, wg_pre_shared_key, wg_forwarded_ports, secret, limit_ip, total_gb, expiry_time, enable, tg_id, comment, created_at, updated_at) "
+                    "VALUES (?, ?, ?, '', '', 'xtls-rprx-vision', '', '', '', '', '', '', '', '', 1, 0, 0, 1, 0, '', 1000, 1000)",
+                    ("detached_u", "subdet1", "uuid-detached"),
+                )
+                cid_keep = conn.execute("SELECT id FROM clients WHERE email='v3_keep'").fetchone()[0]
+                cid_detached = conn.execute("SELECT id FROM clients WHERE email='detached_u'").fetchone()[0]
+                conn.execute(
+                    "INSERT INTO client_inbounds (client_id, inbound_id, flow_override, created_at) VALUES (?, 2, 'xtls-rprx-vision', 1000)",
+                    (cid_keep,),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+            srv = cfg_mod.ServerProfile(id="s-aud2", name="Audit2", vps_ip="203.0.113.31")
+
+            def _fake_json_db(profile, py_code, args=None, timeout=25):
+                res, payload, _ = self._exec_remote_on_local_db(py_code, db_path, td_path, args or [])
+                self.assertEqual(res.returncode, 0, res.stderr)
+                return payload
+
+            with mock.patch("control_center.vps_ops._run_vps_json", side_effect=_fake_json_db), \
+                 mock.patch("control_center.vps_ops.update_existing_server_fields"):
+                lim_res = vps_ops.update_client_limits_on_server(srv, "v3_keep", total_gb=25, days_valid=15, limit_ip=3)
+                self.assertTrue(lim_res["ok"], lim_res)
+
+                conn = sqlite3.connect(str(db_path))
+                try:
+                    row_keep = conn.execute(
+                        "SELECT enable, flow, total_gb, limit_ip FROM clients WHERE email='v3_keep'"
+                    ).fetchone()
+                    self.assertEqual(row_keep, (0, "xtls-rprx-vision", 25 * (1024 ** 3), 3))
+                    flow_ov = conn.execute(
+                        "SELECT flow_override FROM client_inbounds WHERE client_id=? AND inbound_id=2",
+                        (cid_keep,),
+                    ).fetchone()[0]
+                    self.assertEqual(flow_ov, "xtls-rprx-vision")
+                finally:
+                    conn.close()
+
+                # Даже при устаревшем enable=True в JSON reset_client_traffic_on_server учитывает enable=0 из clients
+                rst_res = vps_ops.reset_client_traffic_on_server(srv, "v3_keep")
+                self.assertTrue(rst_res["ok"], rst_res)
+                self.assertTrue(rst_res.get("was_disabled"))
+
+                # add_client_on_server не должен привязывать отвязанного detached_u к client_inbounds
+                add_res = vps_ops.add_client_on_server(srv, "fresh_u")
+                self.assertTrue(add_res["ok"], add_res)
+                conn = sqlite3.connect(str(db_path))
+                try:
+                    det_links = conn.execute(
+                        "SELECT COUNT(*) FROM client_inbounds WHERE client_id=?",
+                        (cid_detached,),
+                    ).fetchone()[0]
+                    self.assertEqual(det_links, 0)
+                    fresh_links = conn.execute(
+                        "SELECT COUNT(*) FROM client_inbounds ci JOIN clients c ON c.id=ci.client_id WHERE c.email='fresh_u'"
+                    ).fetchone()[0]
+                    self.assertEqual(fresh_links, 1)
+                finally:
+                    conn.close()
+
+            # import_server_state не перезаписывает уже заданный panel_password
+            fake_imp_payload = {
+                "ok": True,
+                "panel_port": 5541,
+                "panel_path": "/sec/",
+                "panel_username": "admin",
+                "panel_password_hashed": False,
+                "ru_policy": "block",
+                "domain_strategy": "AsIs",
+                "sniffing": {"enabled": True},
+                "inbound": {"id": 2, "port": 443, "sni": "www.uva.nl", "fp": "chrome", "sid": "aa", "pbk": "pb", "remark": "Reality"},
+                "clients": [],
+                "telemetry": {},
+                "creds": {"panel_password": "FilePassFromCreds"},
+            }
+            srv_with_pass = cfg_mod.ServerProfile(id="s-pw1", name="PW1", vps_ip="203.0.113.32", panel_password="MyCustomPassword")
+            srv_no_pass = cfg_mod.ServerProfile(id="s-pw2", name="PW2", vps_ip="203.0.113.33", panel_password="")
+            with mock.patch("control_center.vps_ops._run_vps_json", return_value=fake_imp_payload), \
+                 mock.patch("control_center.vps_ops.update_existing_server_fields", return_value=None):
+                r_keep_pw = vps_ops.import_server_state(srv_with_pass)
+                self.assertTrue(r_keep_pw["ok"])
+                self.assertEqual(r_keep_pw["profile"]["panel_password"], "MyCustomPassword")
+
+                r_fill_pw = vps_ops.import_server_state(srv_no_pass)
+                self.assertTrue(r_fill_pw["ok"])
+                self.assertEqual(r_fill_pw["profile"]["panel_password"], "FilePassFromCreds")
+
+        # 2. check_ssh_key_auth с passphrase-ключом и явным install_key
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            pass_key = td_path / "id_user_pass"
+            pass_key.write_text("ENCRYPTED", encoding="utf-8")
+            radar_key = td_path / "id_ed25519_radar"
+            radar_key.write_text("PLAIN", encoding="utf-8")
+            radar_pub = td_path / "id_ed25519_radar.pub"
+            radar_pub.write_text("ssh-ed25519 AAAA_RADAR test", encoding="utf-8")
+
+            srv_ssh = cfg_mod.ServerProfile(id="s-ssh", name="SSH", vps_ip="203.0.113.40", ssh_key=str(pass_key))
+
+            def _fake_ssh_py(profile, code, args=None, timeout=10):
+                if profile.ssh_key == str(radar_key):
+                    return {"ok": True, "stdout": "SSH_OK\n", "stderr": "", "needs_key": False}
+                return {"ok": False, "stdout": "", "stderr": "Permission denied", "needs_key": True}
+
+            with mock.patch("control_center.vps_ops._is_passwordless_key", side_effect=lambda p: Path(p).name == "id_ed25519_radar"), \
+                 mock.patch("control_center.vps_ops.ensure_local_ssh_key", return_value=(str(radar_key), "ssh-ed25519 AAAA_RADAR test")), \
+                 mock.patch("control_center.vps_ops.run_ssh_python", side_effect=_fake_ssh_py), \
+                 mock.patch("control_center.vps_ops.update_existing_server_fields") as m_upd:
+                chk_fail = vps_ops.check_ssh_key_auth(srv_ssh)
+                self.assertFalse(chk_fail["ok"])
+                self.assertTrue(chk_fail["needs_key"])
+                self.assertIn("AAAA_RADAR", chk_fail["install_cmd"])
+                self.assertIn("парол", chk_fail["error"].lower())
+
+                chk_ok = vps_ops.check_ssh_key_auth(srv_ssh, install_key=str(radar_key))
+                self.assertTrue(chk_ok["ok"], chk_ok)
+                self.assertEqual(chk_ok["ssh_key"], str(radar_key))
+                self.assertEqual(srv_ssh.ssh_key, str(radar_key))
+                m_upd.assert_called_once_with("s-ssh", expected_ip="203.0.113.40", ssh_key=str(radar_key))
+
+        # 3. switch_donor_for_server использует RadarConfig(load_local=False) и не падает при битом config.local.json
+        with tempfile.TemporaryDirectory() as td:
+            corrupt_cfg = Path(td) / "config.local.json"
+            corrupt_cfg.write_text("{corrupt", encoding="utf-8")
+            good_scan = sc_mod.DonorScanResult(
+                domain="www.tudelft.nl", is_accessible=True, supports_tls13=True,
+                supports_h2=True, http_checked=True, http_status=200, score=95, grade="PERFECT",
+            )
+            srv_sw = cfg_mod.ServerProfile(id="s-sw", name="SW", vps_ip="203.0.113.45", active_donor="www.uva.nl")
+            with mock.patch("control_center.config.get_local_config_path", return_value=str(corrupt_cfg)), \
+                 mock.patch("control_center.vps_ops.RealityScanner.check_single_domain", return_value=good_scan), \
+                 mock.patch("control_center.vps_ops.apply_donor_on_server", return_value=(True, "ok", {"uuid": "u1", "flow": "xtls-rprx-vision", "shortId": "abcd", "publicKey": "pb", "port": 443})) as m_apply, \
+                 mock.patch("control_center.vps_ops.update_existing_server_fields"):
+                sw_res = vps_ops.switch_donor_for_server(srv_sw, "www.tudelft.nl")
+            self.assertTrue(sw_res["ok"], sw_res)
+            passed_cfg = m_apply.call_args[0][0]
+            self.assertEqual(passed_cfg.vps_ip, "203.0.113.45")
+
+        # 4. HTTP-сервер: JSON Infinity/1.5 -> 400; клиентские статусы 409/404 и flow в кэше; ssh-check install_key; tunnel stop сбрасывает порт
+        with tempfile.TemporaryDirectory() as td:
+            cfg_file = Path(td) / "config.local.json"
+            with mock.patch("control_center.config.get_local_config_path", return_value=str(cfg_file)):
+                s_http = cfg_mod.ServerProfile(id="srv-h2", name="Node H2", vps_ip="198.51.100.66", vps_port=443, panel_local_port=5541, panel_path="/adm/")
+                cfg_mod.upsert_server(s_http)
+                srv_app = web_srv.create_server(ROOT, port=_ephemeral_free_port())
+                srv_app.server_cache["srv-h2"] = {"inbound": {"port": 443, "sni": "www.uva.nl"}, "clients": []}
+                srv_app.tunnel_local_ports["srv-h2"] = 20531
+                th = threading.Thread(target=srv_app.httpd.serve_forever, daemon=True)
+                th.start()
+                try:
+                    direct_open = urllib.request.build_opener(urllib.request.ProxyHandler({})).open
+
+                    def _post_raw(path: str, raw_bytes: bytes):
+                        req = urllib.request.Request(
+                            f"http://127.0.0.1:{srv_app.port}{path}",
+                            data=raw_bytes,
+                            headers={"X-Radar-Token": srv_app.token, "Content-Type": "application/json"},
+                            method="POST",
+                        )
+                        try:
+                            with direct_open(req, timeout=3) as r:
+                                return r.status, json.loads(r.read().decode("utf-8"))
+                        except urllib.error.HTTPError as exc:
+                            try:
+                                return exc.code, json.loads(exc.read().decode("utf-8"))
+                            finally:
+                                exc.close()
+
+                    st_inf, _ = _post_raw("/api/servers/logs", b'{"id": "srv-h2", "lines": Infinity}')
+                    self.assertEqual(st_inf, 400)
+                    st_flt, _ = _post_raw("/api/servers/logs", json.dumps({"id": "srv-h2", "lines": 1.5}).encode("utf-8"))
+                    self.assertEqual(st_flt, 400)
+
+                    with mock.patch("control_center.vps_ops.add_client_on_server", return_value={"ok": True, "uuid": "u-new", "email": "bob", "subId": "sb1", "flow": "xtls-rprx-vision", "vless": "vless://bob"}):
+                        st_add, _ = _post_raw("/api/servers/client-add", json.dumps({"id": "srv-h2", "email": "bob"}).encode("utf-8"))
+                    self.assertEqual(st_add, 200)
+                    self.assertEqual(srv_app.server_cache["srv-h2"]["clients"][-1].get("flow"), "xtls-rprx-vision")
+
+                    with mock.patch("control_center.vps_ops.add_client_on_server", return_value={"ok": False, "error": "Клиент 'bob' уже существует"}):
+                        st_dup, _ = _post_raw("/api/servers/client-add", json.dumps({"id": "srv-h2", "email": "bob"}).encode("utf-8"))
+                    self.assertEqual(st_dup, 409)
+
+                    with mock.patch("control_center.vps_ops.remove_client_on_server", return_value={"ok": False, "error": "Клиент 'ghost' не найден"}):
+                        st_nf1, _ = _post_raw("/api/servers/client-delete", json.dumps({"id": "srv-h2", "email": "ghost"}).encode("utf-8"))
+                    self.assertEqual(st_nf1, 404)
+
+                    with mock.patch("control_center.vps_ops.remove_client_on_server", return_value={"ok": False, "error": "Нельзя удалить последнего единственного клиента"}):
+                        st_last, _ = _post_raw("/api/servers/client-delete", json.dumps({"id": "srv-h2", "email": "bob"}).encode("utf-8"))
+                    self.assertEqual(st_last, 409)
+
+                    for ep, fn_name in (
+                        ("/api/servers/client-toggle", "toggle_client_on_server"),
+                        ("/api/servers/client-limits", "update_client_limits_on_server"),
+                        ("/api/servers/client-reset-traffic", "reset_client_traffic_on_server"),
+                    ):
+                        with mock.patch(f"control_center.vps_ops.{fn_name}", return_value={"ok": False, "error": "Клиент 'ghost' не найден"}):
+                            st_nf, _ = _post_raw(ep, json.dumps({"id": "srv-h2", "email": "ghost"}).encode("utf-8"))
+                        self.assertEqual(st_nf, 404, ep)
+
+                    with mock.patch("control_center.vps_ops.check_ssh_key_auth", return_value={"ok": True, "ssh_key": "/tmp/k"}) as m_chk:
+                        st_chk, _ = _post_raw("/api/servers/ssh-check", json.dumps({"id": "srv-h2", "install_key": "/tmp/k"}).encode("utf-8"))
+                    self.assertEqual(st_chk, 200)
+                    self.assertEqual(m_chk.call_args.kwargs.get("install_key"), "/tmp/k")
+
+                    with mock.patch.object(tun_mod.TunnelManager, "stop_tunnel", return_value=(True, "stopped")), \
+                         mock.patch.object(tun_mod.TunnelManager, "is_tunnel_active", return_value=False):
+                        st_stop, js_stop = _post_raw("/api/servers/tunnel", json.dumps({"id": "srv-h2", "action": "stop"}).encode("utf-8"))
+                    self.assertEqual(st_stop, 200)
+                    self.assertEqual(js_stop["local_port"], 5541)
+                    self.assertEqual(js_stop["panel_url"], "http://127.0.0.1:5541/adm/")
+
+                    _post_raw("/api/shutdown", b"{}")
+                    th.join(timeout=3)
+                finally:
+                    if srv_app.httpd:
+                        srv_app.httpd.server_close()
+
+        # 5. TunnelManager: фильтр не-ssh на Linux, отказ при state == 'unknown', защита от ложного окна пароля при пустом stderr / changed host key
+        tm_lin = tun_mod.TunnelManager(vps_ip="198.51.100.77", panel_port=5541)
+        pgrep_out = (
+            "101 /usr/bin/python3 helper.py 5541:127.0.0.1:5541\n"
+            "202 /usr/bin/ssh -N -L 5541:localhost:5541 root@198.51.100.77\n"
+        )
+        with mock.patch("control_center.tunnel.os.name", "posix"), \
+             mock.patch("control_center.tunnel.sys.platform", "linux"), \
+             mock.patch("control_center.tunnel.subprocess.run", return_value=subprocess.CompletedProcess(["pgrep"], 0, stdout=pgrep_out, stderr="")) as m_pgrep:
+            ok_lst, procs_lst = tm_lin._list_matching_ssh_processes()
+        self.assertTrue(ok_lst)
+        self.assertEqual([p[0] for p in procs_lst], [202])
+        self.assertEqual(m_pgrep.call_args[0][0], ["pgrep", "-af", "5541:"])
+
+        with mock.patch.object(tm_lin, "_inspect_port_owner", return_value=("unknown", None)), \
+             mock.patch.object(tm_lin, "open_browser") as m_open:
+            ok_unk, msg_unk = tm_lin.start_tunnel(open_browser=True)
+        self.assertFalse(ok_unk)
+        self.assertIn("5541", msg_unk)
+        m_open.assert_not_called()
+
+        class _DeadProc:
+            def __init__(self, stderr_bytes: bytes = b""):
+                self.stderr = io.BytesIO(stderr_bytes)
+
+            def poll(self):
+                return 255
+
+            def terminate(self):
+                pass
+
+            def wait(self, timeout=None):
+                return 255
+
+        with mock.patch.object(tm_lin, "_inspect_port_owner", return_value=("free", None)), \
+             mock.patch("control_center.tunnel.os.name", "nt"), \
+             mock.patch("control_center.tunnel.subprocess.Popen", side_effect=[_DeadProc(b"")]) as m_popen_empty:
+            ok_emp, msg_emp = tm_lin.start_tunnel(open_browser=False)
+        self.assertFalse(ok_emp)
+        self.assertFalse(msg_emp.startswith("NEEDS_PASSWORD|"))
+        self.assertEqual(m_popen_empty.call_count, 1)
+
+        with mock.patch.object(tm_lin, "_inspect_port_owner", return_value=("free", None)), \
+             mock.patch("control_center.tunnel.os.name", "nt"), \
+             mock.patch("control_center.tunnel.subprocess.Popen", side_effect=[_DeadProc(b"WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!\nPermission denied")]) as m_popen_hk:
+            ok_hk, msg_hk = tm_lin.start_tunnel(open_browser=False)
+        self.assertFalse(ok_hk)
+        self.assertFalse(msg_hk.startswith("NEEDS_PASSWORD|"))
+        self.assertIn("Host key", msg_hk)
+        self.assertEqual(m_popen_hk.call_count, 1)
+
+        # 6. RealityScanner: отсекает тело после \r\n\r\n при поиске CDN и поддерживает IDNA/Punycode
+        sc = sc_mod.RealityScanner()
+
+        class _FakeTlsSock:
+            def __init__(self, chunks):
+                self._chunks = list(chunks)
+                self.sent = b""
+
+            def settimeout(self, _t):
+                pass
+
+            def sendall(self, data):
+                self.sent += data
+
+            def recv(self, _n):
+                return self._chunks.pop(0) if self._chunks else b""
+
+        fake_body_sock = _FakeTlsSock([
+            b"HTTP/1.1 200 OK\r\nServer: nginx\r\n\r\n<html>cf-ray: fake\nserver: cloudflare</html>",
+            b"",
+        ])
+        http_ok, st_c, _, is_cdn_b, prov_b = sc._probe_http1_headers("198.51.100.5", "direct.example", existing_ssl=fake_body_sock)
+        self.assertTrue(http_ok)
+        self.assertEqual(st_c, 200)
+        self.assertFalse(is_cdn_b)
+        self.assertEqual(prov_b, "")
+
+        seen_idna: list = []
+
+        def _wrap_idna(_sock, server_hostname=None):
+            seen_idna.append(server_hostname)
+            raise OSError("stop")
+
+        with mock.patch("socket.getaddrinfo", return_value=[(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("198.51.100.5", 443))]) as m_gai, \
+             mock.patch("socket.create_connection", return_value=mock.MagicMock()), \
+             mock.patch.object(ssl.SSLContext, "wrap_socket", side_effect=_wrap_idna):
+            res_idn = sc.check_single_domain("пример.рф")
+        self.assertEqual(res_idn.domain, "пример.рф")
+        self.assertEqual(m_gai.call_args[0][0], "xn--e1afmkfd.xn--p1ai")
+        self.assertEqual(seen_idna, ["xn--e1afmkfd.xn--p1ai"])
+
+        res_bad_idn = sc.check_single_domain("а" * 70 + ".рф")
+        self.assertEqual(res_bad_idn.verdict, "Некорректный домен")
+
+        # 7. Маркеры новых защит и UI-фиксов в index.html
+        html_raw = (ROOT / "control_center" / "static" / "index.html").read_text(encoding="utf-8")
+        for marker in (
+            "corruptState",
+            "btnRetryState",
+            "install_key",
+            "pendingInstallKeyMap",
+            "importQueues",
+            "novalidate",
+            ".form-field.row",
+            "overflow-wrap: anywhere",
+        ):
+            self.assertIn(marker, html_raw)
+
+        # 8. run_ssh_python: передаёт длинный скрипт (>40 КБ) через stdin, не превышая лимит Windows CreateProcess
+        srv_long = cfg_mod.ServerProfile(id="s-long", name="Long", vps_ip="203.0.113.50")
+        long_code = "import sys\n# " + ("x" * 40000) + "\nprint('ARG=' + sys.argv[1])\n"
+        with mock.patch("control_center.vps_ops.subprocess.run", return_value=subprocess.CompletedProcess(["ssh"], 0, stdout="ARG=ok\n", stderr="")) as m_long:
+            res_long = vps_ops.run_ssh_python(srv_long, long_code, args=["user arg"])
+        self.assertTrue(res_long["ok"])
+        sent_cmd = m_long.call_args[0][0]
+        sent_input = m_long.call_args.kwargs.get("input", "")
+        self.assertLess(sum(len(a) for a in sent_cmd), 1000)
+        self.assertEqual(base64.b64decode(sent_input.encode("ascii")).decode("utf-8"), long_code)
+        self.assertIn("python3 -c", sent_cmd[-1])
 
 
 if __name__ == "__main__":

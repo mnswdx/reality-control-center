@@ -5,7 +5,7 @@
 и списки региональных доноров: Нидерланды (NL), Финляндия (FI), Литва (LT), Европа (EU).
 """
 
-from dataclasses import asdict, dataclass, field
+from dataclasses import InitVar, asdict, dataclass, field
 import ipaddress
 import json
 import os
@@ -138,8 +138,8 @@ KNOWN_CDN_HEADERS = [
 def normalize_panel_path(raw_path: str) -> str:
     """Единообразно нормализует URL-путь панели к виду '/secret/' или '/'."""
     cleaned = (raw_path or DEFAULT_PANEL_PATH).strip()
-    if any(ch in cleaned for ch in ("\r", "\n", "\x00")):
-        raise ValueError("Путь панели содержит недопустимые управляющие символы.")
+    if any(ch.isspace() or ch in ("\r", "\n", "\x00", "?", "#", "\\") for ch in cleaned):
+        raise ValueError("Путь панели содержит недопустимые символы (пробелы, управляющие символы, ?, #, \\).")
     stripped = cleaned.strip("/")
     return f"/{stripped}/" if stripped else "/"
 
@@ -546,9 +546,12 @@ class RadarConfig:
     threads: int = 12
     default_region: str = "all"
     candidates: List[str] = field(default_factory=lambda: get_candidates_by_region("all"))
+    load_local: InitVar[bool] = True
 
-    def __post_init__(self):
+    def __post_init__(self, load_local: bool = True):
         """Загрузка приватных настроек из config.local.json или переменных окружения."""
+        if not load_local:
+            return
         data = _read_raw_local_config()
         servers, active_id = load_servers()
         active = next((s for s in servers if s.id == active_id), None)

@@ -182,13 +182,24 @@ def run_ssh_python(
     args: Optional[List[str]] = None,
     timeout: int = 20,
 ) -> Dict[str, Any]:
-    """Запускает Python-скрипт на удалённом VPS в беспарольном BatchMode."""
+    """Запускает Python-скрипт на удалённом VPS через stdin (без лимита длины командной строки Windows)."""
     arg_str = " ".join(shlex.quote(str(a)) for a in (args or []))
-    remote_cmd = f"python3 - {arg_str} << 'RF_PYEOF'\n{py_code}\nRF_PYEOF"
+    loader = "import sys,base64;exec(base64.b64decode(sys.stdin.read()).decode('utf-8'),{'__name__':'__main__'})"
+    remote_cmd = f"python3 -c {shlex.quote(loader)}" + (f" {arg_str}" if arg_str else "")
+    clean_code = (py_code or "").replace("\r\n", "\n")
+    encoded_code = base64.b64encode(clean_code.encode("utf-8")).decode("ascii")
     cmd = _ssh_base_args(profile, batch=True) + [remote_cmd]
 
     try:
-        res = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
+        res = subprocess.run(
+            cmd,
+            input=encoded_code,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+        )
     except subprocess.TimeoutExpired:
         return {"ok": False, "needs_key": False, "error": "Таймаут SSH-соединения с сервером."}
     except Exception as e:
@@ -198,12 +209,23 @@ def run_ssh_python(
     stderr = (res.stderr or "").strip()
 
     if res.returncode != 0:
+        combined = stderr + "\n" + stdout
+        detail = (stderr or stdout).splitlines()[-1] if (stderr or stdout) else f"Код ошибки {res.returncode}"
+        if "Host key verification failed" in combined or "REMOTE HOST IDENTIFICATION HAS CHANGED" in combined:
+            return {
+                "ok": False,
+                "needs_key": False,
+                "host_key_mismatch": True,
+                "error": (
+                    f"Ключ хоста SSH для {profile.vps_ip} изменился или не прошёл проверку ({detail}). "
+                    f"Если вы переустанавливали VPS, выполните: ssh-keygen -R {profile.vps_ip}"
+                ),
+            }
         auth_fail = any(
-            marker in (stderr + stdout)
-            for marker in ("Permission denied", "Authentication failed", "Host key verification failed")
+            marker in combined
+            for marker in ("Permission denied", "Authentication failed")
         )
         if auth_fail:
-            detail = (stderr or stdout).splitlines()[-1] if (stderr or stdout) else "Permission denied"
             return {
                 "ok": False,
                 "needs_key": True,
@@ -292,8 +314,21 @@ def ensure_local_ssh_key(preferred_path: Optional[str] = None) -> Tuple[str, str
     return str(priv), pub.read_text(encoding="utf-8").strip()
 
 
-def check_ssh_key_auth(profile: ServerProfile) -> Dict[str, Any]:
-    """Проверяет, работает ли беспарольный вход по SSH-ключу на VPS (не перезаписывает явно заданный ключ)."""
+def check_ssh_key_auth(profile: ServerProfile, install_key: Optional[str] = None) -> Dict[str, Any]:
+    """Проверяет беспарольный вход по SSH-ключу на VPS (учитывает явно установленный install_key)."""
+    cand_install = (install_key or "").strip()
+    if cand_install and cand_install != (profile.ssh_key or "").strip():
+        cand_path = Path(cand_install)
+        if cand_path.exists() and _is_passwordless_key(cand_path):
+            probe_profile = ServerProfile.from_dict({**profile.__dict__, "ssh_key": cand_install})
+            res_cand = run_ssh_python(probe_profile, "print('SSH_OK')", timeout=10)
+            if res_cand["ok"] and "SSH_OK" in res_cand["stdout"]:
+                pub_file = Path(f"{cand_install}.pub")
+                pub_txt = pub_file.read_text(encoding="utf-8", errors="ignore").strip() if pub_file.exists() else ""
+                profile.ssh_key = cand_install
+                update_existing_server_fields(profile.id, expected_ip=profile.vps_ip, ssh_key=cand_install)
+                return {"ok": True, "ssh_key": cand_install, "pub_key": pub_txt}
+
     explicit_key = (profile.ssh_key or "").strip()
     if explicit_key:
         if not os.path.exists(explicit_key):
@@ -304,7 +339,7 @@ def check_ssh_key_auth(profile: ServerProfile) -> Dict[str, Any]:
                 "ssh_key": explicit_key,
                 "pub_key": pub_fallback,
                 "install_cmd": _build_ssh_install_cmd(pub_fallback),
-                "error": f"Указанный SSH-ключ не найден: {explicit_key}",
+                "error": f"Указанный SSH-ключ не найден: {explicit_key}. Можно привязать беспарольный ключ панели.",
             }
         priv_path = explicit_key
         pub_file = Path(f"{priv_path}.pub")
@@ -321,6 +356,18 @@ def check_ssh_key_auth(profile: ServerProfile) -> Dict[str, Any]:
         res = run_ssh_python(profile, "print('SSH_OK')", timeout=10)
         if res["ok"] and "SSH_OK" in res["stdout"]:
             return {"ok": True, "ssh_key": priv_path, "pub_key": pub_text}
+
+        is_pass_protected = not _is_passwordless_key(Path(priv_path))
+        if is_pass_protected:
+            _, pub_fallback = ensure_local_ssh_key(None)
+            return {
+                "ok": False,
+                "needs_key": True,
+                "ssh_key": priv_path,
+                "pub_key": pub_fallback,
+                "install_cmd": _build_ssh_install_cmd(pub_fallback),
+                "error": f"Указанный ключ {priv_path} защищён парольной фразой. Нажмите «Привязать SSH-ключ», чтобы создать и привязать беспарольный ключ.",
+            }
         return {
             "ok": False,
             "needs_key": bool(res.get("needs_key", False)),
@@ -508,7 +555,7 @@ except Exception:
 try:
     xui_st = subprocess.run(["systemctl", "is-active", "x-ui"], capture_output=True, text=True).stdout.strip()
     tel["xui_active"] = (xui_st == "active")
-    tel["xray_active"] = (subprocess.run(["pgrep", "-f", "xray"], capture_output=True, text=True).returncode == 0)
+    tel["xray_active"] = is_xray_running()
     xb = find_xray_bin()
     if xb:
         vo = subprocess.run([xb, "version"], capture_output=True, text=True).stdout.splitlines()
@@ -661,25 +708,40 @@ if os.path.exists(db_path):
             for c in raw_clients:
                 email = str(c.get("email") or "").strip()
                 v3_rec = v3_by_email.get(email) if email else None
-                uid = str(c.get("id") or (v3_rec.get("uuid") if v3_rec else "") or "")
-                flow = c.get("flow") or (v3_rec.get("flow") if v3_rec else "") or "xtls-rprx-vision"
-                v3_en = bool(v3_rec.get("enable", True)) if (v3_rec and "enable" in v3_rec) else True
-                base_en = bool(c.get("enable", True)) and v3_en
+                if v3_rec is not None:
+                    # В 3x-ui v3.x таблицы clients/client_inbounds являются источником истины
+                    uid = str(v3_rec.get("uuid") or c.get("id") or "")
+                    flow = str(v3_rec.get("flow") or c.get("flow") or "xtls-rprx-vision")
+                    base_en = bool(v3_rec.get("enable", True)) if "enable" in v3_rec else bool(c.get("enable", True))
+                    c_exp = int(v3_rec.get("expiry_time") or 0) if "expiry_time" in v3_rec else int(c.get("expiryTime") or 0)
+                    c_tot = int(v3_rec.get("total_gb") or 0) if "total_gb" in v3_rec else int(c.get("totalGB") or 0)
+                    lim_ip = int(v3_rec.get("limit_ip") or 0) if "limit_ip" in v3_rec else int(c.get("limitIp") or 0)
+                    sub_id = str(v3_rec.get("sub_id") or c.get("subId") or "")
+                else:
+                    uid = str(c.get("id") or "")
+                    flow = str(c.get("flow") or "xtls-rprx-vision")
+                    base_en = bool(c.get("enable", True))
+                    c_exp = int(c.get("expiryTime") or 0)
+                    c_tot = int(c.get("totalGB") or 0)
+                    lim_ip = int(c.get("limitIp") or 0)
+                    sub_id = str(c.get("subId") or "")
                 stat = traffics.get(email, {"up": 0, "down": 0, "enable": base_en, "expiry_time": 0, "total": 0}) if email else {"up": 0, "down": 0, "enable": base_en, "expiry_time": 0, "total": 0}
-                c_exp = int(c.get("expiryTime") or (v3_rec.get("expiry_time") if v3_rec else 0) or 0)
                 st_exp = int(stat.get("expiry_time") or 0)
-                eff_exp = st_exp if st_exp > 0 else (c_exp if c_exp != 0 else st_exp)
-                c_tot = int(c.get("totalGB") or (v3_rec.get("total_gb") if v3_rec else 0) or 0)
-                st_tot = int(stat.get("total") or 0)
-                eff_tot = c_tot if c_tot > 0 else st_tot
+                if v3_rec is not None:
+                    eff_exp = c_exp if c_exp != 0 else st_exp
+                    eff_tot = c_tot
+                else:
+                    eff_exp = st_exp if st_exp > 0 else (c_exp if c_exp != 0 else st_exp)
+                    st_tot = int(stat.get("total") or 0)
+                    eff_tot = c_tot if c_tot > 0 else st_tot
                 out["clients"].append({
                     "id": uid,
                     "email": email,
-                    "subId": c.get("subId") or (v3_rec.get("sub_id") if v3_rec else "") or "",
+                    "subId": sub_id,
                     "enable": base_en and stat["enable"],
                     "up": stat["up"],
                     "down": stat["down"],
-                    "limitIp": int(c.get("limitIp") or (v3_rec.get("limit_ip") if v3_rec else 0) or 0),
+                    "limitIp": lim_ip,
                     "totalGB": eff_tot,
                     "expiryTime": eff_exp,
                     "flow": flow,
@@ -748,9 +810,9 @@ print(json.dumps(out, ensure_ascii=False))
         if cand_user and cand_user != profile.panel_username:
             profile.panel_username = cand_user
             patch["panel_username"] = cand_user
-    if creds.get("panel_password"):
+    if not profile.panel_password and creds.get("panel_password"):
         cand_pass = str(creds["panel_password"]).strip()
-        if cand_pass and cand_pass != profile.panel_password:
+        if cand_pass:
             profile.panel_password = cand_pass
             patch["panel_password"] = cand_pass
 
@@ -832,8 +894,20 @@ else:
                 (inbound_id, client_name),
             )
     sync_client_v3_tables(cur, inbound_id, new_client_obj, overwrite_existing=True)
-    for other_c in clients[:-1]:
-        sync_client_v3_tables(cur, inbound_id, other_c, overwrite_existing=False)
+    if table_exists(cur, "clients"):
+        c_cols_chk = {r[1] for r in get_table_info(cur, "clients")}
+        for other_c in clients[:-1]:
+            if not isinstance(other_c, dict):
+                continue
+            o_em = str(other_c.get("email") or "").strip()
+            o_uid = str(other_c.get("id") or "").strip()
+            if not o_em:
+                continue
+            in_v3 = bool(cur.execute("SELECT 1 FROM clients WHERE email = ? LIMIT 1", (o_em,)).fetchone())
+            if not in_v3 and o_uid and "uuid" in c_cols_chk:
+                in_v3 = bool(cur.execute("SELECT 1 FROM clients WHERE uuid = ? LIMIT 1", (o_uid,)).fetchone())
+            if not in_v3:
+                sync_client_v3_tables(cur, inbound_id, other_c, overwrite_existing=False)
     conn.commit()
 
     r_set = stream.get("realitySettings") or {}
@@ -897,6 +971,8 @@ else:
     if in_settings:
         settings["clients"] = [c for c in clients if not match_client(c, target_id)]
         save_settings()
+    else:
+        stop_xui_for_write()
     if removed_emails and table_exists(cur, "client_traffics"):
         for rem_em in removed_emails:
             cur.execute("DELETE FROM client_traffics WHERE inbound_id = ? AND email = ?", (inbound_id, rem_em))
@@ -923,11 +999,12 @@ if target_c is None:
 else:
     target_c["enable"] = want_enable
     found_email = str(target_c.get("email") or "")
+    stop_xui_for_write()
     if in_settings:
         save_settings()
     if found_email and table_exists(cur, "client_traffics"):
         cur.execute("UPDATE client_traffics SET enable = ? WHERE inbound_id = ? AND email = ?", (1 if want_enable else 0, inbound_id, found_email))
-    sync_client_v3_tables(cur, inbound_id, target_c, overwrite_existing=True)
+    set_client_v3_enable(cur, inbound_id, target_c, want_enable)
     conn.commit()
     emit({"ok": True, "email": found_email or target_id, "enable": want_enable})
 """
@@ -995,6 +1072,7 @@ else:
     target_c["expiryTime"] = expiry_ms
     target_c["limitIp"] = ip_int
     found_email = str(target_c.get("email") or "")
+    stop_xui_for_write()
     if in_settings:
         save_settings()
     if found_email and table_exists(cur, "client_traffics"):
@@ -1002,7 +1080,7 @@ else:
             "UPDATE client_traffics SET total = ?, expiry_time = ? WHERE inbound_id = ? AND email = ?",
             (total_bytes, expiry_ms, inbound_id, found_email),
         )
-    sync_client_v3_tables(cur, inbound_id, target_c, overwrite_existing=True)
+    set_client_v3_limits(cur, inbound_id, target_c)
     conn.commit()
     emit({"ok": True, "email": found_email or target_id, "totalGB": total_bytes, "expiryTime": expiry_ms, "limitIp": ip_int})
 """
@@ -1027,14 +1105,33 @@ if target_c is None:
     emit({"ok": False, "error": f"Клиент '{target_id}' не найден"})
 else:
     found_email = str(target_c.get("email") or "")
+    found_uid = str(target_c.get("id") or "")
+    was_disabled = not bool(target_c.get("enable", True))
+    if table_exists(cur, "clients"):
+        c_cols_rst = {r[1] for r in get_table_info(cur, "clients")}
+        if "enable" in c_cols_rst:
+            v3_en_row = None
+            if found_email:
+                v3_en_row = cur.execute("SELECT enable FROM clients WHERE email = ? LIMIT 1", (found_email,)).fetchone()
+            if v3_en_row is None and found_uid and "uuid" in c_cols_rst:
+                v3_en_row = cur.execute("SELECT enable FROM clients WHERE uuid = ? LIMIT 1", (found_uid,)).fetchone()
+            if v3_en_row is not None:
+                was_disabled = not bool(v3_en_row[0])
+    stop_xui_for_write()
     if found_email and table_exists(cur, "client_traffics"):
+        tr_en_row = cur.execute(
+            "SELECT enable FROM client_traffics WHERE inbound_id = ? AND email = ? LIMIT 1",
+            (inbound_id, found_email),
+        ).fetchone()
+        if tr_en_row is not None and not bool(tr_en_row[0]):
+            was_disabled = True
         cur.execute(
             "UPDATE client_traffics SET up = 0, down = 0 WHERE inbound_id = ? AND email = ?",
             (inbound_id, found_email),
         )
     sync_client_v3_tables(cur, inbound_id, target_c, overwrite_existing=False)
     conn.commit()
-    emit({"ok": True, "email": found_email or target_id, "up": 0, "down": 0})
+    emit({"ok": True, "email": found_email or target_id, "up": 0, "down": 0, "was_disabled": was_disabled})
 """
     return _run_xui_inbound_mutation(profile, mutation, args=[target], timeout=25)
 
@@ -1057,21 +1154,24 @@ def update_reality_settings_on_server(
     mutation = r"""
 new_fp = sys.argv[1]
 new_sid = sys.argv[2]
-r_set = stream.setdefault("realitySettings", {})
-r_sub = r_set.setdefault("settings", {})
-if new_fp:
-    r_sub["fingerprint"] = new_fp
-if new_sid:
-    old_sids = [s for s in (r_set.get("shortIds") or []) if s and s != new_sid]
-    r_set["shortIds"] = [new_sid] + old_sids[:3]
+if "realitySettings" not in stream or not isinstance(stream.get("realitySettings"), dict):
+    emit({"ok": False, "error": "Поле realitySettings отсутствует в stream_settings выбранного inbound"})
+else:
+    r_set = stream["realitySettings"]
+    r_sub = r_set.setdefault("settings", {})
+    if new_fp:
+        r_sub["fingerprint"] = new_fp
+    if new_sid:
+        old_sids = [s for s in (r_set.get("shortIds") or []) if s and s != new_sid]
+        r_set["shortIds"] = [new_sid] + old_sids[:3]
 
-save_stream()
-conn.commit()
-emit({
-    "ok": True,
-    "fp": r_sub.get("fingerprint") or "chrome",
-    "sid": (r_set.get("shortIds") or [""])[0],
-})
+    save_stream()
+    conn.commit()
+    emit({
+        "ok": True,
+        "fp": r_sub.get("fingerprint") or "chrome",
+        "sid": (r_set.get("shortIds") or [""])[0],
+    })
 """
     return _run_xui_inbound_mutation(profile, mutation, args=[clean_fp, new_sid], timeout=25)
 
@@ -1151,6 +1251,7 @@ if block_ru:
 
 routing["rules"] = rules
 val_json = json.dumps(tpl, ensure_ascii=False, indent=2)
+stop_xui_for_write()
 if row:
     cur.execute("UPDATE settings SET value=? WHERE id=?", (val_json, row[0]))
 else:
@@ -1172,7 +1273,7 @@ def restart_xui_on_server(profile: ServerProfile) -> Dict[str, Any]:
 subprocess.run(["systemctl", "restart", "x-ui"], check=False)
 time.sleep(0.8)
 xui_st = subprocess.run(["systemctl", "is-active", "x-ui"], capture_output=True, text=True).stdout.strip()
-xray_ok = subprocess.run(["pgrep", "-f", "xray"], capture_output=True, text=True).returncode == 0
+xray_ok = is_xray_running()
 ok = (xui_st == "active" and xray_ok)
 err = ""
 if xui_st != "active":
@@ -1248,21 +1349,29 @@ def switch_donor_for_server(profile: ServerProfile, new_donor: str, force: bool 
             return {"ok": False, "error": f"Донор отвечает редиректом HTTP {scan_res.http_status}{loc} — выберите прямой домен."}
         if scan_res.http_status >= 400:
             return {"ok": False, "error": f"Донор отвечает ошибкой HTTP {scan_res.http_status} — выберите рабочий домен."}
+        if not scan_res.http_checked and scan_res.http_status == 0:
+            return {"ok": False, "error": "Не удалось получить HTTP-ответ донора (проверка CDN не подтверждена). Выберите другой домен или используйте принудительный режим."}
         if scan_res.score < 60:
             return {"ok": False, "error": f"Низкий скоринг пригодности донора ({scan_res.score}/100 баллов)."}
 
     eff_key = _resolve_effective_ssh_key(profile)
-    cfg = RadarConfig()
+    cfg = RadarConfig(load_local=False)
     cfg.vps_ip = profile.vps_ip
     cfg.vps_port = int(profile.vps_port)
     cfg.ssh_port = int(profile.ssh_port)
     cfg.ssh_user = profile.ssh_user
-    cfg.ssh_key = profile.ssh_key or eff_key
+    cfg.ssh_key = eff_key
     cfg.active_donor = profile.active_donor
 
     ok, msg, creds = apply_donor_on_server(cfg, clean_donor)
     if not ok:
-        return {"ok": False, "needs_key": "Отказано в доступе" in msg, "error": msg}
+        is_host_key = "Ключ хоста SSH" in msg or "Host key verification failed" in msg
+        return {
+            "ok": False,
+            "needs_key": (not is_host_key) and ("Отказано в доступе" in msg),
+            "host_key_mismatch": is_host_key,
+            "error": msg,
+        }
 
     profile.active_donor = clean_donor
     update_existing_server_fields(profile.id, expected_ip=profile.vps_ip, active_donor=clean_donor)
@@ -1463,43 +1572,71 @@ def restore_server_db(profile: ServerProfile, backup_folder: str, backups_root: 
     host, user, _ = _validated_profile_target(profile)
     clean_folder = (backup_folder or "").strip()
     if not clean_folder or "/" in clean_folder or "\\" in clean_folder:
-        return {"ok": False, "error": "Недопустимое имя папки бэкапа"}
+        return {"ok": False, "status_code": 400, "error": "Недопустимое имя папки бэкапа"}
 
     safe_prefix = f"{_safe_backup_slug(host)}_"
     legacy_prefix = f"{host.replace('.', '_')}_"
     if not (clean_folder.startswith(safe_prefix) or clean_folder.startswith(legacy_prefix)):
-        return {"ok": False, "error": "Выбранный бэкап принадлежит другому серверу и не может быть откатан на этот VPS."}
+        return {
+            "ok": False,
+            "status_code": 403,
+            "error": "Выбранный бэкап принадлежит другому серверу и не может быть откатан на этот VPS.",
+        }
 
     try:
         base = backups_root.resolve()
         db_file = (base / clean_folder / "x-ui.db").resolve()
         db_file.relative_to(base)
         if db_file.parent.parent != base:
-            return {"ok": False, "error": "Недопустимый путь бэкапа"}
+            return {"ok": False, "status_code": 400, "error": "Недопустимый путь бэкапа"}
     except Exception:
-        return {"ok": False, "error": "Недопустимый путь бэкапа"}
+        return {"ok": False, "status_code": 400, "error": "Недопустимый путь бэкапа"}
 
     if not db_file.is_file():
-        return {"ok": False, "error": "Файл x-ui.db в выбранном бэкапе не найден"}
+        return {"ok": False, "status_code": 404, "error": "Файл x-ui.db в выбранном бэкапе не найден"}
 
     ok_local, err_local = _verify_sqlite_xui_file(db_file)
     if not ok_local:
-        return {"ok": False, "error": f"Проверка целостности бэкапа не пройдена: {err_local}"}
+        return {"ok": False, "status_code": 400, "error": f"Проверка целостности бэкапа не пройдена: {err_local}"}
 
     remote_tmp = f"/tmp/x-ui.restore.{secrets.token_hex(6)}.db"
     scp_cmd = _scp_base_args(profile)
-    res_up = subprocess.run(
-        scp_cmd + [str(db_file), _scp_remote_target(user, host, remote_tmp)],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=35,
-    )
+
+    def _cleanup_remote_tmp() -> None:
+        try:
+            subprocess.run(
+                _ssh_base_args(profile, batch=True, timeout_sec=5) + [f"rm -f {shlex.quote(remote_tmp)}"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=10,
+            )
+        except Exception:
+            pass
+
+    try:
+        res_up = subprocess.run(
+            scp_cmd + [str(db_file), _scp_remote_target(user, host, remote_tmp)],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=35,
+        )
+    except subprocess.TimeoutExpired:
+        _cleanup_remote_tmp()
+        return {"ok": False, "needs_key": False, "error": "Таймаут загрузки файла бэкапа на VPS (SCP)."}
+    except Exception as e:
+        _cleanup_remote_tmp()
+        return {"ok": False, "needs_key": False, "error": f"Ошибка запуска SCP при восстановлении: {e}"}
+
     if res_up.returncode != 0:
+        _cleanup_remote_tmp()
         err = (res_up.stderr or "").strip()
-        needs_key = "Permission denied" in err
-        return {"ok": False, "needs_key": needs_key, "error": err or "Ошибка загрузки файла на VPS"}
+        is_host_key = "Host key verification failed" in err or "REMOTE HOST IDENTIFICATION HAS CHANGED" in err
+        needs_key = (not is_host_key) and ("Permission denied" in err)
+        return {"ok": False, "needs_key": needs_key, "host_key_mismatch": is_host_key, "error": err or "Ошибка загрузки файла на VPS"}
 
     py_code = REMOTE_XUI_COMMON_PY + r"""
 src = sys.argv[1]
