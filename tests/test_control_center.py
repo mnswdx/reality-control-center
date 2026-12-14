@@ -2042,6 +2042,8 @@ finally:
 
         with mock.patch.object(tm_lin, "_inspect_port_owner", return_value=("free", None)), \
              mock.patch("control_center.tunnel.os.name", "nt"), \
+             mock.patch("control_center.tunnel.subprocess.CREATE_NEW_PROCESS_GROUP", 0x200, create=True), \
+             mock.patch("control_center.tunnel.subprocess.CREATE_NEW_CONSOLE", 0x10, create=True), \
              mock.patch("control_center.tunnel.subprocess.Popen", side_effect=[_DeadProc(b"")]) as m_popen_empty:
             ok_emp, msg_emp = tm_lin.start_tunnel(open_browser=False)
         self.assertFalse(ok_emp)
@@ -2050,6 +2052,8 @@ finally:
 
         with mock.patch.object(tm_lin, "_inspect_port_owner", return_value=("free", None)), \
              mock.patch("control_center.tunnel.os.name", "nt"), \
+             mock.patch("control_center.tunnel.subprocess.CREATE_NEW_PROCESS_GROUP", 0x200, create=True), \
+             mock.patch("control_center.tunnel.subprocess.CREATE_NEW_CONSOLE", 0x10, create=True), \
              mock.patch("control_center.tunnel.subprocess.Popen", side_effect=[_DeadProc(b"WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!\nPermission denied")]) as m_popen_hk:
             ok_hk, msg_hk = tm_lin.start_tunnel(open_browser=False)
         self.assertFalse(ok_hk)
