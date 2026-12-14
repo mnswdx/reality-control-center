@@ -56,7 +56,7 @@ class TestStaticAndVersions(unittest.TestCase):
             ast.parse(pf.read_text(encoding="utf-8"), filename=str(pf))
 
     def test_version_consistency(self) -> None:
-        self.assertEqual(control_center.__version__, "1.5.8")
+        self.assertEqual(control_center.__version__, "1.5.9-beta")
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
         self.assertIn(f"v{control_center.__version__}", readme)
         html_raw = (ROOT / "control_center" / "static" / "index.html").read_text(encoding="utf-8")
@@ -1164,6 +1164,41 @@ finally:
         self.assertIn("Start-Sleep -Seconds 2", vps_src)
         self.assertIn("journalctl stderr", vps_src)
 
+    @staticmethod
+    def _init_v3_tables(conn: sqlite3.Connection) -> None:
+        conn.execute(
+            """
+            CREATE TABLE clients (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                email TEXT NOT NULL UNIQUE, sub_id TEXT NOT NULL, uuid TEXT NOT NULL,
+                password TEXT NOT NULL, auth TEXT NOT NULL, flow TEXT NOT NULL,
+                security TEXT NOT NULL, reverse TEXT NOT NULL, wg_devices TEXT,
+                wg_device_limit INTEGER DEFAULT 0, wg_private_key TEXT NOT NULL,
+                wg_public_key TEXT NOT NULL, wg_allowed_ips TEXT NOT NULL,
+                wg_pre_shared_key TEXT NOT NULL, wg_keep_alive INTEGER DEFAULT 0,
+                wg_keep_alive_range TEXT DEFAULT '', wg_forwarded_ports TEXT NOT NULL,
+                secret TEXT NOT NULL, ad_tag TEXT DEFAULT '', limit_ip INTEGER NOT NULL,
+                limit_hwid INTEGER DEFAULT 0, total_gb INTEGER NOT NULL,
+                expiry_time INTEGER NOT NULL, enable NUMERIC DEFAULT 1,
+                tg_id INTEGER NOT NULL, group_name TEXT DEFAULT '', comment TEXT NOT NULL,
+                reset INTEGER DEFAULT 0, reset_day INTEGER DEFAULT 0,
+                reset_weekday INTEGER DEFAULT 0, reset_max INTEGER DEFAULT 0,
+                traffic_reset TEXT DEFAULT 'never', traffic_reset_day INTEGER DEFAULT 1,
+                created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+                sync_orphaned_at INTEGER DEFAULT 0, sync_orphaned_by INTEGER DEFAULT 0
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE client_inbounds (
+                client_id INTEGER NOT NULL, inbound_id INTEGER NOT NULL,
+                flow_override TEXT NOT NULL, created_at INTEGER NOT NULL,
+                PRIMARY KEY (client_id, inbound_id)
+            )
+            """
+        )
+
     def test_3xui_v3_clients_sync_and_unique_ruletag(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             td_path = Path(td)
@@ -1172,61 +1207,7 @@ finally:
 
             conn = sqlite3.connect(str(db_path))
             try:
-                conn.execute(
-                    """
-                    CREATE TABLE clients (
-                        id INTEGER PRIMARY KEY AUTOINCREMENT,
-                        email TEXT NOT NULL UNIQUE,
-                        sub_id TEXT NOT NULL,
-                        uuid TEXT NOT NULL,
-                        password TEXT NOT NULL,
-                        auth TEXT NOT NULL,
-                        flow TEXT NOT NULL,
-                        security TEXT NOT NULL,
-                        reverse TEXT NOT NULL,
-                        wg_devices TEXT,
-                        wg_device_limit INTEGER DEFAULT 0,
-                        wg_private_key TEXT NOT NULL,
-                        wg_public_key TEXT NOT NULL,
-                        wg_allowed_ips TEXT NOT NULL,
-                        wg_pre_shared_key TEXT NOT NULL,
-                        wg_keep_alive INTEGER DEFAULT 0,
-                        wg_keep_alive_range TEXT DEFAULT '',
-                        wg_forwarded_ports TEXT NOT NULL,
-                        secret TEXT NOT NULL,
-                        ad_tag TEXT DEFAULT '',
-                        limit_ip INTEGER NOT NULL,
-                        limit_hwid INTEGER DEFAULT 0,
-                        total_gb INTEGER NOT NULL,
-                        expiry_time INTEGER NOT NULL,
-                        enable NUMERIC DEFAULT 1,
-                        tg_id INTEGER NOT NULL,
-                        group_name TEXT DEFAULT '',
-                        comment TEXT NOT NULL,
-                        reset INTEGER DEFAULT 0,
-                        reset_day INTEGER DEFAULT 0,
-                        reset_weekday INTEGER DEFAULT 0,
-                        reset_max INTEGER DEFAULT 0,
-                        traffic_reset TEXT DEFAULT 'never',
-                        traffic_reset_day INTEGER DEFAULT 1,
-                        created_at INTEGER NOT NULL,
-                        updated_at INTEGER NOT NULL,
-                        sync_orphaned_at INTEGER DEFAULT 0,
-                        sync_orphaned_by INTEGER DEFAULT 0
-                    )
-                    """
-                )
-                conn.execute(
-                    """
-                    CREATE TABLE client_inbounds (
-                        client_id INTEGER NOT NULL,
-                        inbound_id INTEGER NOT NULL,
-                        flow_override TEXT NOT NULL,
-                        created_at INTEGER NOT NULL,
-                        PRIMARY KEY (client_id, inbound_id)
-                    )
-                    """
-                )
+                self._init_v3_tables(conn)
                 # Потерянный в v3 клиент moon-test: есть в inbounds.settings, но отсутствует в clients/client_inbounds
                 inb2_settings = json.loads(conn.execute("SELECT settings FROM inbounds WHERE id=2").fetchone()[0])
                 inb2_settings["clients"].append({
@@ -1387,61 +1368,7 @@ finally:
 
             conn = sqlite3.connect(str(db_path))
             try:
-                conn.execute(
-                    """
-                    CREATE TABLE clients (
-                        id INTEGER PRIMARY KEY AUTOINCREMENT,
-                        email TEXT NOT NULL UNIQUE,
-                        sub_id TEXT NOT NULL,
-                        uuid TEXT NOT NULL,
-                        password TEXT NOT NULL,
-                        auth TEXT NOT NULL,
-                        flow TEXT NOT NULL,
-                        security TEXT NOT NULL,
-                        reverse TEXT NOT NULL,
-                        wg_devices TEXT,
-                        wg_device_limit INTEGER DEFAULT 0,
-                        wg_private_key TEXT NOT NULL,
-                        wg_public_key TEXT NOT NULL,
-                        wg_allowed_ips TEXT NOT NULL,
-                        wg_pre_shared_key TEXT NOT NULL,
-                        wg_keep_alive INTEGER DEFAULT 0,
-                        wg_keep_alive_range TEXT DEFAULT '',
-                        wg_forwarded_ports TEXT NOT NULL,
-                        secret TEXT NOT NULL,
-                        ad_tag TEXT DEFAULT '',
-                        limit_ip INTEGER NOT NULL,
-                        limit_hwid INTEGER DEFAULT 0,
-                        total_gb INTEGER NOT NULL,
-                        expiry_time INTEGER NOT NULL,
-                        enable NUMERIC DEFAULT 1,
-                        tg_id INTEGER NOT NULL,
-                        group_name TEXT DEFAULT '',
-                        comment TEXT NOT NULL,
-                        reset INTEGER DEFAULT 0,
-                        reset_day INTEGER DEFAULT 0,
-                        reset_weekday INTEGER DEFAULT 0,
-                        reset_max INTEGER DEFAULT 0,
-                        traffic_reset TEXT DEFAULT 'never',
-                        traffic_reset_day INTEGER DEFAULT 1,
-                        created_at INTEGER NOT NULL,
-                        updated_at INTEGER NOT NULL,
-                        sync_orphaned_at INTEGER DEFAULT 0,
-                        sync_orphaned_by INTEGER DEFAULT 0
-                    )
-                    """
-                )
-                conn.execute(
-                    """
-                    CREATE TABLE client_inbounds (
-                        client_id INTEGER NOT NULL,
-                        inbound_id INTEGER NOT NULL,
-                        flow_override TEXT NOT NULL,
-                        created_at INTEGER NOT NULL,
-                        PRIMARY KEY (client_id, inbound_id)
-                    )
-                    """
-                )
+                self._init_v3_tables(conn)
                 # Устаревший/неполный объект в settings.clients (без totalGB/limitIp/expiryTime и со старым flow)
                 inb2_settings = json.loads(conn.execute("SELECT settings FROM inbounds WHERE id=2").fetchone()[0])
                 inb2_settings["clients"] = [{
@@ -1735,46 +1662,7 @@ finally:
 
             conn = sqlite3.connect(str(db_path))
             try:
-                conn.execute(
-                    """
-                    CREATE TABLE clients (
-                        id INTEGER PRIMARY KEY AUTOINCREMENT,
-                        email TEXT NOT NULL UNIQUE,
-                        sub_id TEXT NOT NULL,
-                        uuid TEXT NOT NULL,
-                        password TEXT NOT NULL,
-                        auth TEXT NOT NULL,
-                        flow TEXT NOT NULL,
-                        security TEXT NOT NULL,
-                        reverse TEXT NOT NULL,
-                        wg_private_key TEXT NOT NULL,
-                        wg_public_key TEXT NOT NULL,
-                        wg_allowed_ips TEXT NOT NULL,
-                        wg_pre_shared_key TEXT NOT NULL,
-                        wg_forwarded_ports TEXT NOT NULL,
-                        secret TEXT NOT NULL,
-                        limit_ip INTEGER NOT NULL,
-                        total_gb INTEGER NOT NULL,
-                        expiry_time INTEGER NOT NULL,
-                        enable INTEGER NOT NULL,
-                        tg_id INTEGER NOT NULL,
-                        comment TEXT NOT NULL,
-                        created_at INTEGER NOT NULL,
-                        updated_at INTEGER NOT NULL
-                    )
-                    """
-                )
-                conn.execute(
-                    """
-                    CREATE TABLE client_inbounds (
-                        client_id INTEGER NOT NULL,
-                        inbound_id INTEGER NOT NULL,
-                        flow_override TEXT NOT NULL,
-                        created_at INTEGER NOT NULL,
-                        PRIMARY KEY (client_id, inbound_id)
-                    )
-                    """
-                )
+                self._init_v3_tables(conn)
                 inb2_settings = json.loads(conn.execute("SELECT settings FROM inbounds WHERE id=2").fetchone()[0])
                 inb2_settings["clients"] = [
                     {"id": "uuid-v3-keep", "email": "v3_keep", "flow": "", "enable": True},
@@ -2116,6 +2004,10 @@ finally:
             "novalidate",
             ".form-field.row",
             "overflow-wrap: anywhere",
+            "chkScanFromVps",
+            "scanSourceBadge",
+            "is_ru_domain",
+            "from_vps",
         ):
             self.assertIn(marker, html_raw)
 
@@ -2130,6 +2022,133 @@ finally:
         self.assertLess(sum(len(a) for a in sent_cmd), 1000)
         self.assertEqual(base64.b64decode(sent_input.encode("ascii")).decode("utf-8"), long_code)
         self.assertIn("python3 -c", sent_cmd[-1])
+
+        # 9. Блокировка РФ-зон (.ru/.su/.рф) в RealityScanner, switcher и switch_donor_for_server + скан с VPS
+        for ru_dom in ("pinkflora.ru", "EXAMPLE.RU.", "old.su", "пример.рф", "xn--e1afmkfd.xn--p1ai", "city.moscow"):
+            self.assertTrue(sc_mod.is_ru_zone_domain(ru_dom), ru_dom)
+        for non_ru in ("www.uva.nl", "tweakers.net", "rust-lang.org", "forum.example.com"):
+            self.assertFalse(sc_mod.is_ru_zone_domain(non_ru), non_ru)
+
+        ru_scan = sc_mod.DonorScanResult(
+            domain="pinkflora.ru",
+            ip="89.111.170.159",
+            is_accessible=True,
+            tls_version="TLSv1.3",
+            supports_tls13=True,
+            alpn_selected="h2",
+            supports_h2=True,
+            http_checked=True,
+            http_status=200,
+            total_rtt_ms=25.0,
+            is_ru_domain=True,
+        )
+        sc._calculate_score(ru_scan)
+        self.assertEqual(ru_scan.score, 0)
+        self.assertEqual(ru_scan.grade, "UNUSABLE")
+        self.assertIn("РФ", ru_scan.verdict)
+
+        with mock.patch("control_center.switcher.RealityScanner.check_single_domain", return_value=ru_scan):
+            ok_ru, msg_ru, _ = sw_mod.validate_donor_candidate("pinkflora.ru")
+        self.assertFalse(ok_ru)
+        self.assertIn(".ru", msg_ru)
+
+        res_sw_ru = vps_ops.switch_donor_for_server(srv_long, "pinkflora.ru", force=False)
+        self.assertFalse(res_sw_ru["ok"])
+        self.assertIn(".ru", res_sw_ru["error"])
+
+        fake_vps_items = {
+            "ok": True,
+            "items": [
+                {
+                    "domain": "pinkflora.ru",
+                    "ip": "89.111.170.159",
+                    "is_accessible": True,
+                    "tls_version": "TLSv1.3",
+                    "supports_tls13": True,
+                    "alpn_selected": "h2",
+                    "supports_h2": True,
+                    "http_checked": True,
+                    "http_status": 200,
+                    "headers_block": "HTTP/1.1 200 OK\r\nServer: nginx",
+                    "total_rtt_ms": 48.0,
+                },
+                {
+                    "domain": "www.tudelft.nl",
+                    "ip": "131.180.1.1",
+                    "is_accessible": True,
+                    "tls_version": "TLSv1.3",
+                    "supports_tls13": True,
+                    "alpn_selected": "h2",
+                    "supports_h2": True,
+                    "http_checked": True,
+                    "http_status": 200,
+                    "headers_block": "HTTP/1.1 200 OK\r\nServer: nginx",
+                    "total_rtt_ms": 4.2,
+                },
+                {
+                    "domain": "cf.example.org",
+                    "ip": "104.16.1.1",
+                    "is_accessible": True,
+                    "tls_version": "TLSv1.3",
+                    "supports_tls13": True,
+                    "alpn_selected": "h2",
+                    "supports_h2": True,
+                    "http_checked": True,
+                    "http_status": 200,
+                    "headers_block": "HTTP/1.1 200 OK\r\nCF-Ray: 12345\r\nServer: cloudflare",
+                    "total_rtt_ms": 2.0,
+                },
+            ],
+        }
+        with mock.patch("control_center.vps_ops._run_vps_json", return_value=fake_vps_items):
+            vps_scan = vps_ops.scan_domains_from_vps(srv_long, ["pinkflora.ru", "www.tudelft.nl", "cf.example.org"])
+        self.assertTrue(vps_scan["ok"])
+        self.assertEqual(vps_scan["source"], "vps")
+        self.assertEqual(vps_scan["results"][0]["domain"], "www.tudelft.nl")
+        self.assertEqual(vps_scan["results"][0]["grade"], "PERFECT")
+        self.assertEqual(vps_scan["results"][0]["scan_source"], "vps")
+        ru_out = next(r for r in vps_scan["results"] if r["domain"] == "pinkflora.ru")
+        self.assertTrue(ru_out["is_ru_domain"])
+        self.assertEqual(ru_out["grade"], "UNUSABLE")
+        self.assertEqual(ru_out["score"], 0)
+        cf_out = next(r for r in vps_scan["results"] if r["domain"] == "cf.example.org")
+        self.assertTrue(cf_out["is_cdn"])
+        self.assertEqual(cf_out["grade"], "UNUSABLE")
+
+        # HTTP /api/scan с from_vps=True делегирует в scan_domains_from_vps
+        with tempfile.TemporaryDirectory() as td_sc:
+            cfg_sc = Path(td_sc) / "config.local.json"
+            with mock.patch("control_center.config.get_local_config_path", return_value=str(cfg_sc)):
+                cfg_mod.upsert_server(cfg_mod.ServerProfile(id="srv-sc", name="Node SC", vps_ip="198.51.100.88"))
+                app_sc = web_srv.create_server(ROOT, port=_ephemeral_free_port())
+                th_sc = threading.Thread(target=app_sc.httpd.serve_forever, daemon=True)
+                th_sc.start()
+                try:
+                    direct_open = urllib.request.build_opener(urllib.request.ProxyHandler({})).open
+                    with mock.patch("control_center.vps_ops.scan_domains_from_vps", return_value=vps_scan) as m_vscan:
+                        req_sc = urllib.request.Request(
+                            f"http://127.0.0.1:{app_sc.port}/api/scan",
+                            data=json.dumps({"id": "srv-sc", "domains": "www.tudelft.nl, pinkflora.ru", "from_vps": True}).encode("utf-8"),
+                            headers={"X-Radar-Token": app_sc.token, "Content-Type": "application/json"},
+                            method="POST",
+                        )
+                        with direct_open(req_sc, timeout=3) as resp_sc:
+                            js_vsc = json.loads(resp_sc.read().decode("utf-8"))
+                    self.assertTrue(js_vsc["ok"])
+                    self.assertEqual(js_vsc["source"], "vps")
+                    m_vscan.assert_called_once()
+                    req_sd = urllib.request.Request(
+                        f"http://127.0.0.1:{app_sc.port}/api/shutdown",
+                        data=b"{}",
+                        headers={"X-Radar-Token": app_sc.token, "Content-Type": "application/json"},
+                        method="POST",
+                    )
+                    with direct_open(req_sd, timeout=3):
+                        pass
+                    th_sc.join(timeout=3)
+                finally:
+                    if app_sc.httpd:
+                        app_sc.httpd.server_close()
 
 
 if __name__ == "__main__":

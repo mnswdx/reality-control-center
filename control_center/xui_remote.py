@@ -83,6 +83,30 @@ def table_exists(cur, table_name):
 def get_table_info(cur, table_name):
     return cur.execute(f'PRAGMA table_info("{table_name}")').fetchall()
 
+def is_ru_routing_rule(r):
+    if not isinstance(r, dict):
+        return False
+    if r.get("ruleTag") in ("block russia", "block russia domains"):
+        return True
+    if r.get("outboundTag") == "blocked":
+        return "geoip:ru" in (r.get("ip") or []) or "domain:ru" in (r.get("domain") or [])
+    return False
+
+def _v3_default(col_type):
+    return 0 if any(t in str(col_type or "").upper() for t in ("INT", "BOOL", "NUM", "REAL")) else ""
+
+def _v3_find_id(cur, col_names, email="", uid=""):
+    row = cur.execute("SELECT id FROM clients WHERE email = ? LIMIT 1", (email,)).fetchone() if email else None
+    if row is None and uid and "uuid" in col_names:
+        row = cur.execute("SELECT id FROM clients WHERE uuid = ? LIMIT 1", (uid,)).fetchone()
+    return row[0] if row else None
+
+def _v3_update_row(cur, row_id, col_names, updates):
+    assigns = [(k, v) for k, v in updates.items() if k in col_names]
+    if assigns:
+        set_sql = ", ".join(f'"{k}" = ?' for k, _ in assigns)
+        cur.execute(f"UPDATE clients SET {set_sql} WHERE id = ?", [v for _, v in assigns] + [row_id])
+
 def is_xray_running():
     # Ищем процесс по имени (comm) без '-f', чтобы не ловить родительский 'bash -c ...xray...'
     try:
@@ -168,78 +192,31 @@ def sync_client_v3_tables(cur, inbound_id, c_obj, overwrite_existing=True):
 
     cols_info = get_table_info(cur, "clients")
     col_names = {r[1] for r in cols_info}
-    row = None
-    if email:
-        row = cur.execute("SELECT id FROM clients WHERE email = ? LIMIT 1", (email,)).fetchone()
-    if row is None and uid and "uuid" in col_names:
-        row = cur.execute("SELECT id FROM clients WHERE uuid = ? LIMIT 1", (uid,)).fetchone()
-    client_row_id = row[0] if row else None
+    client_row_id = _v3_find_id(cur, col_names, email, uid)
 
     if client_row_id is not None:
         if overwrite_existing:
             updates = {
-                "uuid": uid,
-                "flow": flow,
-                "limit_ip": limit_ip,
-                "total_gb": total_gb,
-                "expiry_time": expiry_time,
-                "enable": enable,
-                "reset": reset,
-                "updated_at": now_ms,
+                "uuid": uid, "flow": flow, "limit_ip": limit_ip, "total_gb": total_gb,
+                "expiry_time": expiry_time, "enable": enable, "reset": reset, "updated_at": now_ms,
             }
             if sub_id:
                 updates["sub_id"] = sub_id
-            assigns = [(k, v) for k, v in updates.items() if k in col_names]
-            if assigns:
-                set_sql = ", ".join(f'"{k}" = ?' for k, _ in assigns)
-                cur.execute(
-                    f"UPDATE clients SET {set_sql} WHERE id = ?",
-                    [v for _, v in assigns] + [client_row_id],
-                )
+            _v3_update_row(cur, client_row_id, col_names, updates)
     else:
         if not email:
             return
         known = {
-            "email": email,
-            "sub_id": sub_id,
-            "uuid": uid,
-            "password": "",
-            "auth": "",
-            "flow": flow,
-            "security": "",
-            "reverse": "",
-            "limit_ip": limit_ip,
-            "limit_hwid": 0,
-            "total_gb": total_gb,
-            "expiry_time": expiry_time,
-            "enable": enable,
-            "tg_id": 0,
-            "group_name": "",
-            "comment": "",
-            "reset": reset,
-            "reset_day": 0,
-            "reset_weekday": 0,
-            "reset_max": 0,
-            "traffic_reset": "never",
-            "traffic_reset_day": 1,
-            "created_at": now_ms,
-            "updated_at": now_ms,
-            "sync_orphaned_at": 0,
-            "sync_orphaned_by": 0,
-            "wg_devices": "[]",
-            "wg_device_limit": 0,
-            "wg_private_key": "",
-            "wg_public_key": "",
-            "wg_allowed_ips": "",
-            "wg_pre_shared_key": "",
-            "wg_keep_alive": 0,
-            "wg_keep_alive_range": "",
-            "wg_forwarded_ports": "",
-            "secret": "",
-            "ad_tag": "",
+            "email": email, "sub_id": sub_id, "uuid": uid, "password": "", "auth": "", "flow": flow,
+            "security": "", "reverse": "", "limit_ip": limit_ip, "limit_hwid": 0, "total_gb": total_gb,
+            "expiry_time": expiry_time, "enable": enable, "tg_id": 0, "group_name": "", "comment": "",
+            "reset": reset, "reset_day": 0, "reset_weekday": 0, "reset_max": 0, "traffic_reset": "never",
+            "traffic_reset_day": 1, "created_at": now_ms, "updated_at": now_ms, "sync_orphaned_at": 0,
+            "sync_orphaned_by": 0, "wg_devices": "[]", "wg_device_limit": 0, "wg_private_key": "",
+            "wg_public_key": "", "wg_allowed_ips": "", "wg_pre_shared_key": "", "wg_keep_alive": 0,
+            "wg_keep_alive_range": "", "wg_forwarded_ports": "", "secret": "", "ad_tag": "",
         }
-        ins_cols = []
-        ins_vals = []
+        ins_cols, ins_vals = [], []
         for _cid, col_name, col_type, notnull, dflt_val, pk in cols_info:
             if pk:
                 continue
@@ -247,107 +224,60 @@ def sync_client_v3_tables(cur, inbound_id, c_obj, overwrite_existing=True):
                 ins_cols.append(col_name)
                 ins_vals.append(known[col_name])
             elif notnull and dflt_val is None:
-                ctype_u = str(col_type or "").upper()
                 ins_cols.append(col_name)
-                ins_vals.append(0 if any(t in ctype_u for t in ("INT", "BOOL", "NUM", "REAL")) else "")
+                ins_vals.append(_v3_default(col_type))
         cols_sql = ", ".join(f'"{c}"' for c in ins_cols)
-        q_sql = ", ".join("?" for _ in ins_cols)
-        cur.execute(f"INSERT INTO clients ({cols_sql}) VALUES ({q_sql})", ins_vals)
+        cur.execute(f"INSERT INTO clients ({cols_sql}) VALUES ({', '.join('?' for _ in ins_cols)})", ins_vals)
         client_row_id = cur.lastrowid
 
     if client_row_id is not None and table_exists(cur, "client_inbounds"):
         ci_cols_info = get_table_info(cur, "client_inbounds")
         ci_cols = {r[1] for r in ci_cols_info}
-        exists_link = cur.execute(
-            "SELECT 1 FROM client_inbounds WHERE client_id = ? AND inbound_id = ? LIMIT 1",
-            (client_row_id, inbound_id),
-        ).fetchone()
-        if not exists_link:
+        if not cur.execute("SELECT 1 FROM client_inbounds WHERE client_id = ? AND inbound_id = ? LIMIT 1", (client_row_id, inbound_id)).fetchone():
             ci_data = {"client_id": client_row_id, "inbound_id": inbound_id}
             if "flow_override" in ci_cols:
                 ci_data["flow_override"] = flow
             if "created_at" in ci_cols:
                 ci_data["created_at"] = now_ms
             for _cid, cname, ctype, notnull, dflt_val, pk in ci_cols_info:
-                if pk or cname in ci_data or not (notnull and dflt_val is None):
-                    continue
-                ctype_u = str(ctype or "").upper()
-                ci_data[cname] = 0 if any(t in ctype_u for t in ("INT", "BOOL", "NUM", "REAL")) else ""
+                if not pk and cname not in ci_data and notnull and dflt_val is None:
+                    ci_data[cname] = _v3_default(ctype)
             c_names = list(ci_data.keys())
-            cols_sql = ", ".join(f'"{c}"' for c in c_names)
-            q_sql = ", ".join("?" for _ in c_names)
-            cur.execute(f"INSERT INTO client_inbounds ({cols_sql}) VALUES ({q_sql})", [ci_data[c] for c in c_names])
+            cur.execute(
+                f"INSERT INTO client_inbounds ({', '.join(f'\"{c}\"' for c in c_names)}) VALUES ({', '.join('?' for _ in c_names)})",
+                [ci_data[c] for c in c_names],
+            )
         elif "flow_override" in ci_cols:
             if overwrite_existing:
-                cur.execute(
-                    "UPDATE client_inbounds SET flow_override = ? WHERE client_id = ? AND inbound_id = ?",
-                    (flow, client_row_id, inbound_id),
-                )
+                cur.execute("UPDATE client_inbounds SET flow_override = ? WHERE client_id = ? AND inbound_id = ?", (flow, client_row_id, inbound_id))
             elif flow:
                 cur.execute(
                     "UPDATE client_inbounds SET flow_override = ? WHERE client_id = ? AND inbound_id = ? AND (flow_override IS NULL OR flow_override = '')",
                     (flow, client_row_id, inbound_id),
                 )
 
-def set_client_v3_limits(cur, inbound_id, c_obj):
-    # Точечно обновляет только лимиты/срок/updated_at в clients (3x-ui v3.x), не затирая flow, flow_override и enable.
+def _patch_client_v3(cur, inbound_id, c_obj, updates):
     if not isinstance(c_obj, dict) or not table_exists(cur, "clients"):
         return
-    email = str(c_obj.get("email") or "").strip()
-    uid = str(c_obj.get("id") or "").strip()
+    email, uid = str(c_obj.get("email") or "").strip(), str(c_obj.get("id") or "").strip()
     if not email and not uid:
         return
     col_names = {r[1] for r in get_table_info(cur, "clients")}
-    row = None
-    if email:
-        row = cur.execute("SELECT id FROM clients WHERE email = ? LIMIT 1", (email,)).fetchone()
-    if row is None and uid and "uuid" in col_names:
-        row = cur.execute("SELECT id FROM clients WHERE uuid = ? LIMIT 1", (uid,)).fetchone()
-    if row is None:
+    row_id = _v3_find_id(cur, col_names, email, uid)
+    if row_id is None:
         sync_client_v3_tables(cur, inbound_id, c_obj, overwrite_existing=False)
         return
-    updates = {
+    _v3_update_row(cur, row_id, col_names, {**updates, "updated_at": int(time.time() * 1000)})
+
+def set_client_v3_limits(cur, inbound_id, c_obj):
+    _patch_client_v3(cur, inbound_id, c_obj, {
         "limit_ip": int(c_obj.get("limitIp") or 0),
         "total_gb": int(c_obj.get("totalGB") or 0),
         "expiry_time": int(c_obj.get("expiryTime") or 0),
-        "updated_at": int(time.time() * 1000),
-    }
-    assigns = [(k, v) for k, v in updates.items() if k in col_names]
-    if assigns:
-        set_sql = ", ".join(f'"{k}" = ?' for k, _ in assigns)
-        cur.execute(
-            f"UPDATE clients SET {set_sql} WHERE id = ?",
-            [v for _, v in assigns] + [row[0]],
-        )
+    })
 
 def set_client_v3_enable(cur, inbound_id, c_obj, want_enable):
-    # Точечно обновляет только enable/updated_at в clients (3x-ui v3.x), не затирая total_gb/limit_ip/expiry_time.
-    if not isinstance(c_obj, dict) or not table_exists(cur, "clients"):
-        return
-    email = str(c_obj.get("email") or "").strip()
-    uid = str(c_obj.get("id") or "").strip()
-    if not email and not uid:
-        return
-    col_names = {r[1] for r in get_table_info(cur, "clients")}
-    row = None
-    if email:
-        row = cur.execute("SELECT id FROM clients WHERE email = ? LIMIT 1", (email,)).fetchone()
-    if row is None and uid and "uuid" in col_names:
-        row = cur.execute("SELECT id FROM clients WHERE uuid = ? LIMIT 1", (uid,)).fetchone()
-    if row is None:
-        sync_client_v3_tables(cur, inbound_id, c_obj, overwrite_existing=False)
-        return
-    assigns = []
-    if "enable" in col_names:
-        assigns.append(("enable", 1 if want_enable else 0))
-    if "updated_at" in col_names:
-        assigns.append(("updated_at", int(time.time() * 1000)))
-    if assigns:
-        set_sql = ", ".join(f'"{k}" = ?' for k, _ in assigns)
-        cur.execute(
-            f"UPDATE clients SET {set_sql} WHERE id = ?",
-            [v for _, v in assigns] + [row[0]],
-        )
+    _patch_client_v3(cur, inbound_id, c_obj, {"enable": 1 if want_enable else 0})
 
 def delete_client_v3_tables(cur, inbound_id, target):
     # Удаляет привязку к inbound (и саму запись, если других связей не осталось) в 3x-ui v3.x.

@@ -16,31 +16,41 @@ from control_center.config import (
     validate_ssh_user,
     validate_vps_host,
 )
-from control_center.scanner import DonorScanResult, RealityScanner
+from control_center.scanner import DonorScanResult, RealityScanner, is_ru_zone_domain
 from control_center.xui_remote import build_xui_mutation_script
+
+
+def evaluate_donor_scan(res: DonorScanResult, raw_donor: str = "") -> Tuple[bool, str]:
+    """Проверяет результат сканирования домена на соответствие требованиям REALITY."""
+    if res.is_ru_domain or is_ru_zone_domain(raw_donor or res.domain):
+        return (
+            False,
+            "Домен российской зоны (.ru / .su / .рф) не подходит для маскировки зарубежного VPS "
+            "(риск детекта ТСПУ из-за несоответствия SNI/GeoIP и сбоя fallback).",
+        )
+    if res.is_cdn:
+        return False, f"Обнаружен CDN ({res.cdn_provider or 'Cloudflare/Akamai'}). Использование вызовет сбой REALITY!"
+    if not res.supports_tls13:
+        return False, f"Домен не поддерживает строгий TLS 1.3 (получен {res.tls_version})."
+    if not res.supports_h2:
+        return False, "Домен не поддерживает HTTP/2 (ALPN h2)."
+    if res.http_status in (301, 302, 307, 308):
+        loc = f" ({res.redirect_location})" if res.redirect_location else ""
+        return False, f"Донор возвращает редирект HTTP {res.http_status}{loc}. Выберите домен с прямым ответом."
+    if res.http_status >= 400:
+        return False, f"Донор отвечает ошибкой HTTP {res.http_status}. Выберите рабочий домен с кодом 2xx."
+    if not res.http_checked and res.http_status == 0:
+        return False, "Не удалось получить HTTP-ответ донора (проверка CDN не подтверждена)."
+    if res.score < 60:
+        return False, f"Низкий скоринг пригодности ({res.score}/100 баллов)."
+    return True, "Донор прошёл все проверки и готов к применению"
 
 
 def validate_donor_candidate(donor: str, timeout: float = 3.5) -> Tuple[bool, str, DonorScanResult]:
     """Выполняет Pre-Flight проверку донора перед отправкой на сервер."""
-    scanner = RealityScanner(timeout=timeout)
-    res = scanner.check_single_domain(donor)
-
-    if res.is_cdn:
-        return False, f"Обнаружен CDN ({res.cdn_provider or 'Cloudflare/Akamai'}). Использование вызовет сбой REALITY!", res
-    if not res.supports_tls13:
-        return False, f"Домен не поддерживает строгий TLS 1.3 (получен {res.tls_version}).", res
-    if not res.supports_h2:
-        return False, "Домен не поддерживает HTTP/2 (ALPN h2).", res
-    if res.http_status in (301, 302, 307, 308):
-        loc = f" ({res.redirect_location})" if res.redirect_location else ""
-        return False, f"Донор возвращает редирект HTTP {res.http_status}{loc}. Выберите домен с прямым ответом.", res
-    if res.http_status >= 400:
-        return False, f"Донор отвечает ошибкой HTTP {res.http_status}. Выберите рабочий домен с кодом 2xx.", res
-    if not res.http_checked and res.http_status == 0:
-        return False, "Не удалось получить HTTP-ответ донора (проверка CDN не подтверждена).", res
-    if res.score < 60:
-        return False, f"Низкий скоринг пригодности ({res.score}/100 баллов).", res
-    return True, "Донор прошёл все проверки и готов к применению", res
+    res = RealityScanner(timeout=timeout).check_single_domain(donor)
+    ok, msg = evaluate_donor_scan(res, donor)
+    return ok, msg, res
 
 
 def apply_donor_on_server(config: RadarConfig, new_donor: str) -> Tuple[bool, str, Dict[str, str]]:

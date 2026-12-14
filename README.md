@@ -1,6 +1,6 @@
 # 🎛️ Reality Control Center
 
-[![Version: v1.5.8](https://img.shields.io/badge/Version-v1.5.8-brightgreen.svg)](https://github.com/mnswdx/reality-control-center)
+[![Version: v1.5.9-beta](https://img.shields.io/badge/Version-v1.5.9--beta-orange.svg)](https://github.com/mnswdx/reality-control-center)
 [![Tests](https://github.com/mnswdx/reality-control-center/actions/workflows/tests.yml/badge.svg)](https://github.com/mnswdx/reality-control-center/actions/workflows/tests.yml)
 [![License: Unlicense](https://img.shields.io/badge/License-Unlicense-blue.svg)](LICENSE)
 [![Python: 3.10+](https://img.shields.io/badge/Python-3.10+-yellow.svg)]()
@@ -229,6 +229,15 @@ reality-control-center/
 python -m compileall -q app.py control_center tests
 python -W default tests/test_control_center.py
 ```
+
+<details>
+<summary><b>Что нового в v1.5.9 (beta)</b></summary>
+
+- **Фильтр российских зон (`.ru` / `.su` / `.рф`) в сканере и pre-flight:** домены РФ-зон (включая Punycode `.xn--p1ai`, `.moscow`, `.tatar`, `.рус` и др.) больше не получают `100/100 PERFECT` — сканер всегда помечает их как `0/100 UNUSABLE` с бейджем «Зона РФ» и объяснением риска детекта ТСПУ и сбоя fallback, а pre-flight в `switcher.py` и `switch_donor_for_server` блокирует их установку без флага «Принудительно».
+- **Сканирование SNI-доноров напрямую с активного VPS по SSH:** во вкладке «Сканер и смена SNI» добавлен режим проверки с активного VPS (`from_vps: true`), позволяющий измерять реальный маршрут `VPS ↔ донор` и выявлять блокировки IP вашего сервера со стороны сайта-донора (с бейджем источника «С ПК» / «С VPS»).
+- **DRY-рефакторинг кодовой базы (`-922` строки без потери функций):** `scan_domains_from_vps` переиспользует сам код `scanner.py`; объединены pre-flight проверка `evaluate_donor_scan`, SQL-хэлперы `3x-ui v3.x` в `xui_remote.py`, обёртка серверных роутов и пересчёт `vless://` в `web_server.py`, каркас серверных мутаций `runServerMutation` и утилиты в `index.html`, а также SQLite-фикстуры в тестах.
+
+</details>
 
 <details>
 <summary><b>Что нового в v1.5.8</b></summary>

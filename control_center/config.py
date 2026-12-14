@@ -453,14 +453,10 @@ def save_servers(
 
         active = next((s for s in servers if s.id == active_id), None)
         if active:
-            data["vps_ip"] = active.vps_ip
-            data["vps_port"] = int(active.vps_port)
-            data["ssh_port"] = int(active.ssh_port)
-            data["ssh_user"] = active.ssh_user
-            data["ssh_key"] = active.ssh_key
-            data["panel_local_port"] = int(active.panel_local_port)
-            data["panel_path"] = active.panel_path
-            data["active_donor"] = active.active_donor
+            for k in ("vps_ip", "ssh_user", "ssh_key", "panel_path", "active_donor"):
+                data[k] = getattr(active, k)
+            for k in ("vps_port", "ssh_port", "panel_local_port"):
+                data[k] = int(getattr(active, k))
         else:
             for k in _LEGACY_FLAT_KEYS:
                 data.pop(k, None)
@@ -557,31 +553,19 @@ class RadarConfig:
         active = next((s for s in servers if s.id == active_id), None)
 
         if active:
-            self.vps_ip = active.vps_ip
-            self.vps_port = int(active.vps_port)
-            self.ssh_port = int(active.ssh_port)
-            self.ssh_user = active.ssh_user
-            self.ssh_key = active.ssh_key
-            self.panel_local_port = int(active.panel_local_port)
-            self.panel_path = active.panel_path
-            self.active_donor = active.active_donor
+            for k in ("vps_ip", "ssh_user", "ssh_key", "panel_path", "active_donor"):
+                setattr(self, k, getattr(active, k))
+            for k in ("vps_port", "ssh_port", "panel_local_port"):
+                setattr(self, k, int(getattr(active, k)))
         elif data and "servers" not in data:
-            if "vps_ip" in data:
-                self.vps_ip = data["vps_ip"]
-            if "vps_port" in data:
-                self.vps_port = int(data["vps_port"])
-            if "ssh_port" in data:
-                self.ssh_port = int(data["ssh_port"])
-            if "ssh_user" in data:
-                self.ssh_user = data["ssh_user"]
-            if "ssh_key" in data:
-                self.ssh_key = data["ssh_key"]
-            if "panel_local_port" in data:
-                self.panel_local_port = int(data["panel_local_port"])
+            for k in ("vps_ip", "ssh_user", "ssh_key", "active_donor"):
+                if k in data:
+                    setattr(self, k, data[k])
+            for k in ("vps_port", "ssh_port", "panel_local_port"):
+                if k in data:
+                    setattr(self, k, int(data[k]))
             if "panel_path" in data:
                 self.panel_path = normalize_panel_path(data["panel_path"])
-            if "active_donor" in data:
-                self.active_donor = data["active_donor"]
 
         if "default_region" in data:
             self.default_region = data["default_region"]

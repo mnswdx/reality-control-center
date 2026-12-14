@@ -254,6 +254,29 @@ class ControlCenterApp:
                 it["creds_download_url"] = f"/api/backup/download?path={quote(rel_creds)}"
         return items
 
+    def refresh_cached_vless(self, srv: ServerProfile, **inb_updates: Any) -> None:
+        """Обновляет поля inbound в кэше и пересобирает VLESS-ссылки всех клиентов сервера."""
+        with self.lock:
+            cached = self.server_cache.get(srv.id)
+            if not (cached and isinstance(cached.get("inbound"), dict)):
+                return
+            inb = cached["inbound"]
+            inb.update(inb_updates)
+            for cl in (cached.get("clients") or []):
+                if isinstance(cl, dict) and cl.get("id"):
+                    cl["vless"] = vps_ops._build_vless_uri(
+                        uid=str(cl.get("id") or ""),
+                        host_ip=srv.vps_ip,
+                        port=int(inb.get("port") or srv.vps_port),
+                        pbk=str(inb.get("pbk") or ""),
+                        fp=str(inb.get("fp") or "chrome"),
+                        sni=str(inb.get("sni") or srv.active_donor),
+                        sid=str(inb.get("sid") or ""),
+                        flow=str(cl.get("flow") or "xtls-rprx-vision"),
+                        remark=str(inb.get("remark") or "Reality"),
+                        email=str(cl.get("email") or cl.get("id") or "client"),
+                    )
+
     def build_state_payload(self) -> Dict[str, Any]:
         """Собирает полное состояние веб-панели для GET /api/state."""
         servers, active_id = load_servers()
@@ -531,33 +554,40 @@ def _make_handler(app: ControlCenterApp):
                 self._send_json({"ok": False, "error": f"Внутренняя ошибка сервера: {e}"}, HTTPStatus.INTERNAL_SERVER_ERROR)
 
         def _dispatch_post(self, path: str, data: Dict[str, Any]) -> None:
+            def _srv(fn):
+                def _run() -> None:
+                    srv = self._resolve_server(data)
+                    if srv:
+                        fn(srv, data)
+                return _run
+
             routes = {
                 "/api/servers": lambda: self._handle_save_server(data),
                 "/api/servers/select": lambda: self._handle_select_server(data),
                 "/api/servers/delete": lambda: self._handle_delete_server(data),
                 "/api/servers/probe-all": self._handle_probe_all,
-                "/api/servers/import": lambda: self._handle_import_server(data),
-                "/api/servers/health": lambda: self._handle_health_server(data),
-                "/api/servers/tunnel": lambda: self._handle_tunnel_server(data),
-                "/api/servers/ssh-check": lambda: self._handle_ssh_check(data),
-                "/api/servers/ssh-install": lambda: self._handle_ssh_install(data),
-                "/api/servers/client-add": lambda: self._handle_client_add(data),
-                "/api/servers/client-delete": lambda: self._handle_client_delete(data),
-                "/api/servers/client-toggle": lambda: self._handle_client_toggle(data),
-                "/api/servers/client-limits": lambda: self._handle_client_limits(data),
-                "/api/servers/client-reset-traffic": lambda: self._handle_client_reset_traffic(data),
-                "/api/servers/reality-settings": lambda: self._handle_reality_settings(data),
-                "/api/servers/enable-sniffing": lambda: self._handle_enable_sniffing(data),
-                "/api/servers/xui-restart": lambda: self._handle_xui_restart(data),
-                "/api/servers/logs": lambda: self._handle_server_logs(data),
-                "/api/servers/backups": lambda: self._handle_list_backups(data),
-                "/api/servers/restore": lambda: self._handle_restore_backup(data),
-                "/api/servers/ru-policy": lambda: self._handle_ru_policy(data),
-                "/api/servers/switch-donor": lambda: self._handle_switch_donor(data),
-                "/api/servers/backup": lambda: self._handle_backup(data),
+                "/api/servers/import": _srv(self._handle_import_server),
+                "/api/servers/health": _srv(self._handle_health_server),
+                "/api/servers/tunnel": _srv(self._handle_tunnel_server),
+                "/api/servers/ssh-check": _srv(self._handle_ssh_check),
+                "/api/servers/ssh-install": _srv(lambda s, _d: self._send_json(vps_ops.launch_ssh_key_install(s))),
+                "/api/servers/client-add": _srv(self._handle_client_add),
+                "/api/servers/client-delete": _srv(self._handle_client_delete),
+                "/api/servers/client-toggle": _srv(self._handle_client_toggle),
+                "/api/servers/client-limits": _srv(self._handle_client_limits),
+                "/api/servers/client-reset-traffic": _srv(self._handle_client_reset_traffic),
+                "/api/servers/reality-settings": _srv(self._handle_reality_settings),
+                "/api/servers/enable-sniffing": _srv(self._handle_enable_sniffing),
+                "/api/servers/xui-restart": _srv(lambda s, _d: self._send_json(vps_ops.restart_xui_on_server(s))),
+                "/api/servers/logs": _srv(self._handle_server_logs),
+                "/api/servers/backups": _srv(lambda s, _d: self._send_json({"ok": True, "backups": app.build_backups_payload(s)})),
+                "/api/servers/restore": _srv(self._handle_restore_backup),
+                "/api/servers/ru-policy": _srv(self._handle_ru_policy),
+                "/api/servers/switch-donor": _srv(self._handle_switch_donor),
+                "/api/servers/backup": _srv(self._handle_backup),
                 "/api/scan": lambda: self._handle_scan(data),
-                "/api/qr": lambda: self._handle_qr(data),
-                "/api/qr/png": lambda: self._handle_qr_png(data),
+                "/api/qr": lambda: self._handle_qr(data, png=False),
+                "/api/qr/png": lambda: self._handle_qr(data, png=True),
                 "/api/happ/launch": self._handle_happ_launch,
                 "/api/backups/open-folder": self._handle_open_backups_folder,
             }
@@ -593,49 +623,38 @@ def _make_handler(app: ControlCenterApp):
                     return default
                 return validate_port(data.get(key), label=key)
 
+            def _opt_str(key: str, fallback: str) -> str:
+                if key not in data:
+                    return fallback
+                val = data.get(key)
+                return "" if val is None else str(val).strip()
+
+            def _str_or(key: str, fallback: str) -> str:
+                val = data.get(key)
+                return ("" if val is None else str(val).strip()) or fallback
+
             try:
                 set_active_flag = _parse_strict_bool(data.get("set_active"), default=True, field_name="set_active")
-                raw_name = "" if data.get("name") is None else str(data.get("name")).strip()
-                resolved_name = raw_name or (old.name if old else "") or vps_ip
-
-                if "panel_path" in data and data.get("panel_path") is not None:
-                    resolved_panel_path = normalize_panel_path(str(data.get("panel_path")))
-                else:
-                    resolved_panel_path = old.panel_path if old else DEFAULT_PANEL_PATH
-
-                if "panel_username" in data:
-                    raw_pu = data.get("panel_username")
-                    resolved_panel_username = "" if raw_pu is None else str(raw_pu).strip()
-                else:
-                    resolved_panel_username = old.panel_username if old else ""
-
-                if "panel_password" in data:
-                    raw_pp = data.get("panel_password")
-                    resolved_panel_password = "" if raw_pp is None else str(raw_pp).strip()
-                else:
-                    resolved_panel_password = old.panel_password if old else ""
-
-                raw_ssh_user = data.get("ssh_user")
-                resolved_ssh_user = ("" if raw_ssh_user is None else str(raw_ssh_user).strip()) or (old.ssh_user if old else "root")
-                raw_donor = data.get("active_donor")
-                resolved_donor = ("" if raw_donor is None else str(raw_donor).strip()) or (old.active_donor if old else DEFAULT_ACTIVE_DONOR)
-                raw_ru = data.get("ru_policy")
-                resolved_ru = ("" if raw_ru is None else str(raw_ru).strip()) or (old.ru_policy if old else "unknown")
-
+                resolved_name = _str_or("name", (old.name if old else "") or vps_ip)
+                resolved_panel_path = (
+                    normalize_panel_path(str(data.get("panel_path")))
+                    if ("panel_path" in data and data.get("panel_path") is not None)
+                    else (old.panel_path if old else DEFAULT_PANEL_PATH)
+                )
                 profile = ServerProfile(
                     id=srv_id,
                     name=resolved_name,
                     vps_ip=vps_ip,
                     vps_port=_port_val("vps_port", old.vps_port if old else DEFAULT_VPS_PORT),
                     ssh_port=_port_val("ssh_port", old.ssh_port if old else DEFAULT_SSH_PORT),
-                    ssh_user=resolved_ssh_user,
+                    ssh_user=_str_or("ssh_user", old.ssh_user if old else "root"),
                     ssh_key=(str(data.get("ssh_key")).strip() if data.get("ssh_key") is not None else (old.ssh_key if old else None)) or None,
                     panel_local_port=_port_val("panel_local_port", old.panel_local_port if old else DEFAULT_PANEL_LOCAL_PORT),
                     panel_path=resolved_panel_path,
-                    panel_username=resolved_panel_username,
-                    panel_password=resolved_panel_password,
-                    active_donor=resolved_donor,
-                    ru_policy=resolved_ru,
+                    panel_username=_opt_str("panel_username", old.panel_username if old else ""),
+                    panel_password=_opt_str("panel_password", old.panel_password if old else ""),
+                    active_donor=_str_or("active_donor", old.active_donor if old else DEFAULT_ACTIVE_DONOR),
+                    ru_policy=_str_or("ru_policy", old.ru_policy if old else "unknown"),
                 )
             except ValueError as e:
                 self._send_json({"ok": False, "error": str(e)}, HTTPStatus.BAD_REQUEST)
@@ -691,10 +710,14 @@ def _make_handler(app: ControlCenterApp):
             probes = vps_ops.probe_servers_tcp(servers, timeout=2.0)
             self._send_json({"ok": True, "probes": probes})
 
-        def _handle_import_server(self, data: Dict[str, Any]) -> None:
-            srv = self._resolve_server(data)
-            if not srv:
-                return
+        def _require_client_target(self, data: Dict[str, Any]) -> Optional[str]:
+            target = str(data.get("email") or data.get("client_id") or "").strip()
+            if not target:
+                self._send_json({"ok": False, "error": "Не указано имя или UUID клиента."}, HTTPStatus.BAD_REQUEST)
+                return None
+            return target
+
+        def _handle_import_server(self, srv: ServerProfile, _data: Dict[str, Any]) -> None:
             res = vps_ops.import_server_state(srv)
             if res.get("ok"):
                 # Проверяем, не был ли сервер удалён или переконфигурирован (IP/порты/ssh_user) во время импорта
@@ -711,10 +734,7 @@ def _make_handler(app: ControlCenterApp):
                         app.server_cache[srv.id] = res.get("data") or {}
             self._send_json(res)
 
-        def _handle_health_server(self, data: Dict[str, Any]) -> None:
-            srv = self._resolve_server(data)
-            if not srv:
-                return
+        def _handle_health_server(self, srv: ServerProfile, _data: Dict[str, Any]) -> None:
             with app.lock:
                 local_panel_port = app.tunnel_local_ports.get(srv.id, int(srv.panel_local_port))
             sentinel = VpsSentinel(
@@ -726,13 +746,9 @@ def _make_handler(app: ControlCenterApp):
                 active_donor=srv.active_donor,
                 timeout=3.5,
             )
-            report = sentinel.run_full_diagnostic()
-            self._send_json({"ok": True, "report": asdict(report)})
+            self._send_json({"ok": True, "report": asdict(sentinel.run_full_diagnostic())})
 
-        def _handle_tunnel_server(self, data: Dict[str, Any]) -> None:
-            srv = self._resolve_server(data)
-            if not srv:
-                return
+        def _handle_tunnel_server(self, srv: ServerProfile, data: Dict[str, Any]) -> None:
             action = str(data.get("action") or "status").strip().lower()
             tm = app.build_tunnel_manager(srv)
             panel_url = tm.get_panel_url()
@@ -807,10 +823,7 @@ def _make_handler(app: ControlCenterApp):
 
             self._send_json({"ok": False, "error": f"Неизвестное действие туннеля: {action}"}, HTTPStatus.BAD_REQUEST)
 
-        def _handle_ssh_check(self, data: Dict[str, Any]) -> None:
-            srv = self._resolve_server(data)
-            if not srv:
-                return
+        def _handle_ssh_check(self, srv: ServerProfile, data: Dict[str, Any]) -> None:
             raw_install_key = data.get("install_key")
             if raw_install_key is not None and not isinstance(raw_install_key, str):
                 self._send_json({"ok": False, "error": "Параметр install_key должен быть строкой."}, HTTPStatus.BAD_REQUEST)
@@ -818,53 +831,44 @@ def _make_handler(app: ControlCenterApp):
             clean_install_key = raw_install_key.strip() if isinstance(raw_install_key, str) and raw_install_key.strip() else None
             self._send_json(vps_ops.check_ssh_key_auth(srv, install_key=clean_install_key))
 
-        def _handle_ssh_install(self, data: Dict[str, Any]) -> None:
-            srv = self._resolve_server(data)
-            if not srv:
-                return
-            self._send_json(vps_ops.launch_ssh_key_install(srv))
+        def _patch_cached_client(self, server_id: str, email: str, patch: Dict[str, Any]) -> None:
+            with app.lock:
+                cached = app.server_cache.get(server_id)
+                if cached and isinstance(cached.get("clients"), list):
+                    for c in cached["clients"]:
+                        if c.get("email") == email or c.get("id") == email:
+                            c.update(patch)
 
-        def _handle_client_add(self, data: Dict[str, Any]) -> None:
-            srv = self._resolve_server(data)
-            if not srv:
-                return
-            raw_name = str(data.get("email") or data.get("name") or "").strip()
-            res = vps_ops.add_client_on_server(srv, raw_name)
+        def _send_client_result(self, res: Dict[str, Any]) -> bool:
             err_status = _client_op_error_status(res)
             if err_status is not None:
                 self._send_json(res, err_status)
+                return False
+            return True
+
+        def _handle_client_add(self, srv: ServerProfile, data: Dict[str, Any]) -> None:
+            raw_name = str(data.get("email") or data.get("name") or "").strip()
+            res = vps_ops.add_client_on_server(srv, raw_name)
+            if not self._send_client_result(res):
                 return
             if res.get("ok"):
                 with app.lock:
                     cached = app.server_cache.get(srv.id)
                     if cached and isinstance(cached.get("clients"), list):
                         cached["clients"].append({
-                            "id": res["uuid"],
-                            "email": res["email"],
-                            "subId": res.get("subId", ""),
-                            "flow": res.get("flow", "xtls-rprx-vision"),
-                            "enable": True,
-                            "up": 0,
-                            "down": 0,
-                            "limitIp": 0,
-                            "totalGB": 0,
-                            "expiryTime": 0,
+                            "id": res["uuid"], "email": res["email"], "subId": res.get("subId", ""),
+                            "flow": res.get("flow", "xtls-rprx-vision"), "enable": True,
+                            "up": 0, "down": 0, "limitIp": 0, "totalGB": 0, "expiryTime": 0,
                             "vless": res.get("vless", ""),
                         })
             self._send_json(res)
 
-        def _handle_client_delete(self, data: Dict[str, Any]) -> None:
-            srv = self._resolve_server(data)
-            if not srv:
-                return
-            email = str(data.get("email") or data.get("client_id") or "").strip()
+        def _handle_client_delete(self, srv: ServerProfile, data: Dict[str, Any]) -> None:
+            email = self._require_client_target(data)
             if not email:
-                self._send_json({"ok": False, "error": "Не указано имя или UUID клиента."}, HTTPStatus.BAD_REQUEST)
                 return
             res = vps_ops.remove_client_on_server(srv, email)
-            err_status = _client_op_error_status(res)
-            if err_status is not None:
-                self._send_json(res, err_status)
+            if not self._send_client_result(res):
                 return
             if res.get("ok"):
                 with app.lock:
@@ -873,41 +877,24 @@ def _make_handler(app: ControlCenterApp):
                         cached["clients"] = [c for c in cached["clients"] if c.get("email") != email and c.get("id") != email]
             self._send_json(res)
 
-        def _handle_client_toggle(self, data: Dict[str, Any]) -> None:
-            srv = self._resolve_server(data)
-            if not srv:
-                return
-            email = str(data.get("email") or data.get("client_id") or "").strip()
+        def _handle_client_toggle(self, srv: ServerProfile, data: Dict[str, Any]) -> None:
+            email = self._require_client_target(data)
             if not email:
-                self._send_json({"ok": False, "error": "Не указано имя или UUID клиента."}, HTTPStatus.BAD_REQUEST)
                 return
             enable = _parse_strict_bool(data.get("enable"), default=True, field_name="enable")
             res = vps_ops.toggle_client_on_server(srv, email, enable)
-            err_status = _client_op_error_status(res)
-            if err_status is not None:
-                self._send_json(res, err_status)
+            if not self._send_client_result(res):
                 return
             if res.get("ok"):
-                with app.lock:
-                    cached = app.server_cache.get(srv.id)
-                    if cached and isinstance(cached.get("clients"), list):
-                        for c in cached["clients"]:
-                            if c.get("email") == email or c.get("id") == email:
-                                c["enable"] = enable
+                self._patch_cached_client(srv.id, email, {"enable": enable})
             self._send_json(res)
 
-        def _handle_client_limits(self, data: Dict[str, Any]) -> None:
-            srv = self._resolve_server(data)
-            if not srv:
-                return
-            email = str(data.get("email") or data.get("client_id") or "").strip()
+        def _handle_client_limits(self, srv: ServerProfile, data: Dict[str, Any]) -> None:
+            email = self._require_client_target(data)
             if not email:
-                self._send_json({"ok": False, "error": "Не указано имя или UUID клиента."}, HTTPStatus.BAD_REQUEST)
                 return
             try:
-                raw_gb = data.get("total_gb", 0)
-                raw_days = data.get("days_valid", 0)
-                raw_ip = data.get("limit_ip", 0)
+                raw_gb, raw_days, raw_ip = data.get("total_gb", 0), data.get("days_valid", 0), data.get("limit_ip", 0)
                 if any(isinstance(x, bool) for x in (raw_gb, raw_days, raw_ip)):
                     raise ValueError("bool")
                 if any(isinstance(x, float) and not x.is_integer() for x in (raw_days, raw_ip)):
@@ -915,72 +902,39 @@ def _make_handler(app: ControlCenterApp):
                 total_gb = float(0 if raw_gb in (None, "") else raw_gb)
                 days_valid = int(0 if raw_days in (None, "") else raw_days)
                 limit_ip = int(0 if raw_ip in (None, "") else raw_ip)
-                if (
-                    not math.isfinite(total_gb)
-                    or total_gb < 0
-                    or total_gb > 1048576
-                    or days_valid < 0
-                    or days_valid > 36500
-                    or limit_ip < 0
-                    or limit_ip > 10000
-                ):
+                if not math.isfinite(total_gb) or not (0 <= total_gb <= 1048576) or not (0 <= days_valid <= 36500) or not (0 <= limit_ip <= 10000):
                     raise ValueError("range")
                 after_first = _parse_strict_bool(data.get("after_first"), default=False, field_name="after_first")
             except (TypeError, ValueError, OverflowError):
                 self._send_json(
-                    {
-                        "ok": False,
-                        "error": "Лимиты должны быть в допустимых пределах (GB: 0..1048576, дней: целое 0..36500, IP: целое 0..10000).",
-                    },
+                    {"ok": False, "error": "Лимиты должны быть в допустимых пределах (GB: 0..1048576, дней: целое 0..36500, IP: целое 0..10000)."},
                     HTTPStatus.BAD_REQUEST,
                 )
                 return
 
-            res = vps_ops.update_client_limits_on_server(
-                srv, email, total_gb, days_valid, limit_ip, after_first=after_first
-            )
-            err_status = _client_op_error_status(res)
-            if err_status is not None:
-                self._send_json(res, err_status)
+            res = vps_ops.update_client_limits_on_server(srv, email, total_gb, days_valid, limit_ip, after_first=after_first)
+            if not self._send_client_result(res):
                 return
             if res.get("ok"):
-                with app.lock:
-                    cached = app.server_cache.get(srv.id)
-                    if cached and isinstance(cached.get("clients"), list):
-                        for c in cached["clients"]:
-                            if c.get("email") == email or c.get("id") == email:
-                                c["totalGB"] = res.get("totalGB", 0)
-                                c["expiryTime"] = res.get("expiryTime", 0)
-                                c["limitIp"] = res.get("limitIp", 0)
+                self._patch_cached_client(srv.id, email, {
+                    "totalGB": res.get("totalGB", 0),
+                    "expiryTime": res.get("expiryTime", 0),
+                    "limitIp": res.get("limitIp", 0),
+                })
             self._send_json(res)
 
-        def _handle_client_reset_traffic(self, data: Dict[str, Any]) -> None:
-            srv = self._resolve_server(data)
-            if not srv:
-                return
-            email = str(data.get("email") or data.get("client_id") or "").strip()
+        def _handle_client_reset_traffic(self, srv: ServerProfile, data: Dict[str, Any]) -> None:
+            email = self._require_client_target(data)
             if not email:
-                self._send_json({"ok": False, "error": "Не указано имя или UUID клиента."}, HTTPStatus.BAD_REQUEST)
                 return
             res = vps_ops.reset_client_traffic_on_server(srv, email)
-            err_status = _client_op_error_status(res)
-            if err_status is not None:
-                self._send_json(res, err_status)
+            if not self._send_client_result(res):
                 return
             if res.get("ok"):
-                with app.lock:
-                    cached = app.server_cache.get(srv.id)
-                    if cached and isinstance(cached.get("clients"), list):
-                        for c in cached["clients"]:
-                            if c.get("email") == email or c.get("id") == email:
-                                c["up"] = 0
-                                c["down"] = 0
+                self._patch_cached_client(srv.id, email, {"up": 0, "down": 0})
             self._send_json(res)
 
-        def _handle_reality_settings(self, data: Dict[str, Any]) -> None:
-            srv = self._resolve_server(data)
-            if not srv:
-                return
+        def _handle_reality_settings(self, srv: ServerProfile, data: Dict[str, Any]) -> None:
             fp = data.get("fingerprint")
             if fp is not None and not isinstance(fp, str):
                 self._send_json({"ok": False, "error": "Параметр fingerprint должен быть строкой."}, HTTPStatus.BAD_REQUEST)
@@ -991,33 +945,10 @@ def _make_handler(app: ControlCenterApp):
                 self._send_json(res, HTTPStatus.BAD_REQUEST)
                 return
             if res.get("ok"):
-                with app.lock:
-                    cached = app.server_cache.get(srv.id)
-                    if cached and isinstance(cached.get("inbound"), dict):
-                        inb = cached["inbound"]
-                        inb["fp"] = res["fp"]
-                        inb["sid"] = res["sid"]
-                        if isinstance(cached.get("clients"), list):
-                            for cl in cached["clients"]:
-                                if isinstance(cl, dict) and cl.get("id"):
-                                    cl["vless"] = vps_ops._build_vless_uri(
-                                        uid=str(cl.get("id") or ""),
-                                        host_ip=srv.vps_ip,
-                                        port=int(inb.get("port") or srv.vps_port),
-                                        pbk=str(inb.get("pbk") or ""),
-                                        fp=str(inb.get("fp") or "chrome"),
-                                        sni=str(inb.get("sni") or srv.active_donor),
-                                        sid=str(inb.get("sid") or ""),
-                                        flow=str(cl.get("flow") or "xtls-rprx-vision"),
-                                        remark=str(inb.get("remark") or "Reality"),
-                                        email=str(cl.get("email") or cl.get("id") or "client"),
-                                    )
+                app.refresh_cached_vless(srv, fp=res["fp"], sid=res["sid"])
             self._send_json(res)
 
-        def _handle_enable_sniffing(self, data: Dict[str, Any]) -> None:
-            srv = self._resolve_server(data)
-            if not srv:
-                return
+        def _handle_enable_sniffing(self, srv: ServerProfile, _data: Dict[str, Any]) -> None:
             res = vps_ops.enable_inbound_sniffing_on_server(srv)
             if res.get("ok"):
                 with app.lock:
@@ -1025,16 +956,7 @@ def _make_handler(app: ControlCenterApp):
                         app.server_cache[srv.id]["sniffing"] = res["sniffing"]
             self._send_json(res)
 
-        def _handle_xui_restart(self, data: Dict[str, Any]) -> None:
-            srv = self._resolve_server(data)
-            if not srv:
-                return
-            self._send_json(vps_ops.restart_xui_on_server(srv))
-
-        def _handle_server_logs(self, data: Dict[str, Any]) -> None:
-            srv = self._resolve_server(data)
-            if not srv:
-                return
+        def _handle_server_logs(self, srv: ServerProfile, data: Dict[str, Any]) -> None:
             raw_lines = data.get("lines", 80)
             if isinstance(raw_lines, bool) or (isinstance(raw_lines, float) and not raw_lines.is_integer()):
                 self._send_json({"ok": False, "error": "Некорректное количество строк логов."}, HTTPStatus.BAD_REQUEST)
@@ -1043,23 +965,14 @@ def _make_handler(app: ControlCenterApp):
                 if isinstance(raw_lines, float) and not math.isfinite(raw_lines):
                     raise ValueError
                 lines = int(80 if raw_lines in (None, "") else raw_lines)
-                if lines < 1 or lines > 5000:
+                if not (1 <= lines <= 5000):
                     raise ValueError
             except (TypeError, ValueError, OverflowError):
                 self._send_json({"ok": False, "error": "Некорректное количество строк логов (допустимо 1..5000)."}, HTTPStatus.BAD_REQUEST)
                 return
             self._send_json(vps_ops.fetch_server_logs(srv, lines=lines))
 
-        def _handle_list_backups(self, data: Dict[str, Any]) -> None:
-            srv = self._resolve_server(data)
-            if not srv:
-                return
-            self._send_json({"ok": True, "backups": app.build_backups_payload(srv)})
-
-        def _handle_restore_backup(self, data: Dict[str, Any]) -> None:
-            srv = self._resolve_server(data)
-            if not srv:
-                return
+        def _handle_restore_backup(self, srv: ServerProfile, data: Dict[str, Any]) -> None:
             folder = str(data.get("folder") or "").strip()
             res = vps_ops.restore_server_db(srv, folder, app.backups_dir)
             if not res.get("ok"):
@@ -1082,10 +995,7 @@ def _make_handler(app: ControlCenterApp):
                     app.server_cache.pop(srv.id, None)
             self._send_json(res)
 
-        def _handle_ru_policy(self, data: Dict[str, Any]) -> None:
-            srv = self._resolve_server(data)
-            if not srv:
-                return
+        def _handle_ru_policy(self, srv: ServerProfile, data: Dict[str, Any]) -> None:
             block_ru = _parse_strict_bool(data.get("block_ru"), default=True, field_name="block_ru")
             res = vps_ops.set_ru_policy_on_server(srv, block_ru)
             if res.get("ok"):
@@ -1096,10 +1006,7 @@ def _make_handler(app: ControlCenterApp):
                             app.server_cache[srv.id]["domain_strategy"] = res["domain_strategy"]
             self._send_json(res)
 
-        def _handle_switch_donor(self, data: Dict[str, Any]) -> None:
-            srv = self._resolve_server(data)
-            if not srv:
-                return
+        def _handle_switch_donor(self, srv: ServerProfile, data: Dict[str, Any]) -> None:
             new_donor = str(data.get("domain") or "").strip()
             if not new_donor:
                 self._send_json({"ok": False, "error": "Укажите корректный домен SNI."}, HTTPStatus.BAD_REQUEST)
@@ -1107,32 +1014,10 @@ def _make_handler(app: ControlCenterApp):
             force = _parse_strict_bool(data.get("force"), default=False, field_name="force")
             res = vps_ops.switch_donor_for_server(srv, new_donor, force=force)
             if res.get("ok"):
-                with app.lock:
-                    cached = app.server_cache.get(srv.id)
-                    if cached and isinstance(cached.get("inbound"), dict):
-                        inb = cached["inbound"]
-                        inb["sni"] = res["sni"]
-                        if isinstance(cached.get("clients"), list):
-                            for cl in cached["clients"]:
-                                if isinstance(cl, dict) and cl.get("id"):
-                                    cl["vless"] = vps_ops._build_vless_uri(
-                                        uid=str(cl.get("id") or ""),
-                                        host_ip=srv.vps_ip,
-                                        port=int(inb.get("port") or srv.vps_port),
-                                        pbk=str(inb.get("pbk") or ""),
-                                        fp=str(inb.get("fp") or "chrome"),
-                                        sni=str(inb.get("sni") or res["sni"]),
-                                        sid=str(inb.get("sid") or ""),
-                                        flow=str(cl.get("flow") or "xtls-rprx-vision"),
-                                        remark=str(inb.get("remark") or "Reality"),
-                                        email=str(cl.get("email") or cl.get("id") or "client"),
-                                    )
+                app.refresh_cached_vless(srv, sni=res["sni"])
             self._send_json(res)
 
-        def _handle_backup(self, data: Dict[str, Any]) -> None:
-            srv = self._resolve_server(data)
-            if not srv:
-                return
+        def _handle_backup(self, srv: ServerProfile, _data: Dict[str, Any]) -> None:
             res = vps_ops.backup_server_db(srv, app.backups_dir)
             if res.get("ok"):
                 try:
@@ -1171,10 +1056,22 @@ def _make_handler(app: ControlCenterApp):
                     self._send_json({"ok": False, "error": "Список доменов для сканирования пуст."}, HTTPStatus.BAD_REQUEST)
                     return
 
+            from_vps = _parse_strict_bool(data.get("from_vps"), default=False, field_name="from_vps")
+            if from_vps:
+                srv = self._resolve_server(data)
+                if not srv:
+                    return
+                vps_res = vps_ops.scan_domains_from_vps(srv, domains, timeout=3.5)
+                if invalid_domains and vps_res.get("ok"):
+                    vps_res["invalid_domains"] = list(dict.fromkeys(invalid_domains))[:20]
+                self._send_json(vps_res)
+                return
+
             scanner = RealityScanner(timeout=3.5, max_workers=12)
             results = scanner.scan_domain_list(domains)
             payload_out: Dict[str, Any] = {
                 "ok": True,
+                "source": "local",
                 "count": len(results),
                 "results": [asdict(r) for r in results],
             }
@@ -1182,29 +1079,19 @@ def _make_handler(app: ControlCenterApp):
                 payload_out["invalid_domains"] = list(dict.fromkeys(invalid_domains))[:20]
             self._send_json(payload_out)
 
-        def _handle_qr(self, data: Dict[str, Any]) -> None:
+        def _handle_qr(self, data: Dict[str, Any], png: bool = False) -> None:
             text = str(data.get("data") or "").strip()
             if not text:
-                self._send_json({"ok": False, "error": "Нет текста для генерации QR-кода."}, HTTPStatus.BAD_REQUEST)
+                err_txt = "Нет текста для PNG QR-кода." if png else "Нет текста для генерации QR-кода."
+                self._send_json({"ok": False, "error": err_txt}, HTTPStatus.BAD_REQUEST)
                 return
             try:
-                svg = vps_ops.make_qr_svg(text)
+                if png:
+                    self._send_bytes(HTTPStatus.OK, vps_ops.make_qr_png_bytes(text), "image/png")
+                else:
+                    self._send_json({"ok": True, "svg": vps_ops.make_qr_svg(text)})
             except ValueError as e:
                 self._send_json({"ok": False, "error": str(e)}, HTTPStatus.BAD_REQUEST)
-                return
-            self._send_json({"ok": True, "svg": svg})
-
-        def _handle_qr_png(self, data: Dict[str, Any]) -> None:
-            text = str(data.get("data") or "").strip()
-            if not text:
-                self._send_json({"ok": False, "error": "Нет текста для PNG QR-кода."}, HTTPStatus.BAD_REQUEST)
-                return
-            try:
-                png = vps_ops.make_qr_png_bytes(text)
-            except ValueError as e:
-                self._send_json({"ok": False, "error": str(e)}, HTTPStatus.BAD_REQUEST)
-                return
-            self._send_bytes(HTTPStatus.OK, png, "image/png")
 
         def _handle_happ_launch(self) -> None:
             try:

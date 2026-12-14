@@ -39,6 +39,39 @@ class DonorScanResult:
     grade: str = "FAIL"  # PERFECT, GOOD, RISKY, UNUSABLE
     verdict: str = ""
     error_message: str = ""
+    is_ru_domain: bool = False
+    scan_source: str = "local"
+
+
+_BLOCKED_RU_TLDS = {
+    "ru",
+    "su",
+    "рф",
+    "xn--p1ai",
+    "moscow",
+    "москва",
+    "xn--80adxhks",
+    "tatar",
+    "рус",
+    "xn--p1acf",
+    "дети",
+    "xn--d1acj3b",
+}
+
+
+def is_ru_zone_domain(domain: str) -> bool:
+    """Проверяет, относится ли домен к российской доменной зоне (.ru, .su, .рф и др.)."""
+    clean = (domain or "").strip().lower().rstrip(".")
+    if not clean or "." not in clean:
+        return False
+    tld = clean.rsplit(".", 1)[-1]
+    if tld in _BLOCKED_RU_TLDS:
+        return True
+    try:
+        ascii_host = clean.encode("idna").decode("ascii").lower().rstrip(".")
+        return ascii_host.rsplit(".", 1)[-1] in _BLOCKED_RU_TLDS
+    except UnicodeError:
+        return False
 
 
 _TARGET_CDN_HEADERS = {
@@ -208,6 +241,8 @@ class RealityScanner:
             result.error_message = "Некорректное имя домена"
             result.verdict = "Некорректный домен"
             return result
+
+        result.is_ru_domain = is_ru_zone_domain(clean_domain) or is_ru_zone_domain(ascii_domain)
 
         # 1. Разрешение DNS (приоритет IPv4, но не падаем до AF_UNSPEC при IPv6-only без A-записи)
         try:
@@ -392,6 +427,12 @@ class RealityScanner:
             reasons.append(f"HTTP {r.http_status} ошибка клиента (не подходит для идеального донора)")
 
         score = max(0, min(100, score))
+        if r.is_ru_domain:
+            r.score = 0
+            r.grade = "UNUSABLE"
+            r.verdict = "Непригоден для зарубежного REALITY (домен зоны РФ: риск детекта ТСПУ и сбоя fallback)"
+            return
+
         r.score = score
 
         if r.is_cdn:
@@ -433,5 +474,5 @@ class RealityScanner:
                     dom = future_to_domain[future]
                     results.append(DonorScanResult(domain=dom, error_message=str(e), verdict="Ошибка потока"))
 
-        results.sort(key=lambda x: x.score, reverse=True)
+        results.sort(key=lambda x: (-x.score, x.total_rtt_ms if x.total_rtt_ms > 0 else 999999.0))
         return results

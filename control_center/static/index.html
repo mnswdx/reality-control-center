@@ -61,183 +61,46 @@
       overflow-y: auto;
     }
 
-    .brand {
-      display: flex;
-      align-items: center;
-      gap: 12px;
-      padding: 4px 6px 12px;
-      border-bottom: 1px solid var(--border-soft);
-    }
-
+    .brand { display: flex; align-items: center; gap: 12px; padding: 4px 6px 12px; border-bottom: 1px solid var(--border-soft); }
     .brand-icon {
-      width: 40px;
-      height: 40px;
-      border-radius: 11px;
-      background: linear-gradient(135deg, #0284c7, #10b981);
-      display: grid;
-      place-items: center;
-      font-weight: 800;
-      font-size: 18px;
-      color: #fff;
-      box-shadow: 0 6px 18px rgba(14, 165, 233, 0.32);
-      flex-shrink: 0;
+      width: 40px; height: 40px; border-radius: 11px; background: linear-gradient(135deg, #0284c7, #10b981);
+      display: grid; place-items: center; font-weight: 800; font-size: 18px; color: #fff;
+      box-shadow: 0 6px 18px rgba(14, 165, 233, 0.32); flex-shrink: 0;
     }
-
     .brand-title { font-size: 15px; font-weight: 700; letter-spacing: -0.01em; }
     .brand-sub { font-size: 12px; color: var(--text-muted); }
 
-    .sidebar-head {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      padding: 0 2px;
-    }
+    .sidebar-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 2px; }
+    .sidebar-actions { display: flex; align-items: center; gap: 6px; flex-wrap: nowrap; flex-shrink: 0; }
+    .sidebar-actions .btn-sm { padding: 5px 9px; font-size: 11.5px; }
+    .section-label { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-muted); white-space: nowrap; }
 
-    .sidebar-actions {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      flex-wrap: nowrap;
-      flex-shrink: 0;
-    }
-
-    .sidebar-actions .btn-sm {
-      padding: 5px 9px;
-      font-size: 11.5px;
-    }
-
-    .section-label {
-      font-size: 11px;
-      font-weight: 700;
-      text-transform: uppercase;
-      letter-spacing: 0.06em;
-      color: var(--text-muted);
-      white-space: nowrap;
-    }
-
-    .server-list {
-      display: flex;
-      flex-direction: column;
-      gap: 8px;
-      flex: 1;
-      overflow-y: auto;
-      padding-right: 2px;
-    }
-
-    .server-card {
-      background: var(--bg-card);
-      border: 1px solid var(--border);
-      border-radius: 12px;
-      padding: 12px;
-      cursor: pointer;
-      transition: all 0.16s ease;
-    }
-    .server-card:hover {
-      border-color: rgba(56, 189, 248, 0.55);
-      background: var(--bg-card-2);
-    }
+    .server-list { display: flex; flex-direction: column; gap: 8px; flex: 1; overflow-y: auto; padding-right: 2px; }
+    .server-card { background: var(--bg-card); border: 1px solid var(--border); border-radius: 12px; padding: 12px; cursor: pointer; transition: all 0.16s ease; }
+    .server-card:hover { border-color: rgba(56, 189, 248, 0.55); background: var(--bg-card-2); }
     .server-card.active {
       border-color: var(--accent);
       background: linear-gradient(180deg, rgba(56, 189, 248, 0.12), rgba(18, 28, 48, 0.95));
       box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.28);
     }
 
-    .srv-top {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      margin-bottom: 4px;
-    }
-    .srv-name {
-      flex: 1;
-      min-width: 0;
-      font-weight: 600;
-      font-size: 13.5px;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
-    .srv-badges {
-      display: flex;
-      align-items: center;
-      gap: 4px;
-      flex-wrap: nowrap;
-      flex-shrink: 0;
-    }
-    .srv-badges .badge {
-      padding: 2px 7px;
-      font-size: 10.5px;
-    }
-    .srv-meta {
-      font-size: 12px;
-      color: var(--text-muted);
-      font-family: var(--mono);
-      display: flex;
-      justify-content: space-between;
-      gap: 8px;
-    }
-    .srv-sni {
-      margin-top: 6px;
-      font-size: 11.5px;
-      color: var(--text-dim);
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
+    .srv-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 4px; }
+    .srv-name { flex: 1; min-width: 0; font-weight: 600; font-size: 13.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .srv-badges { display: flex; align-items: center; gap: 4px; flex-wrap: nowrap; flex-shrink: 0; }
+    .srv-badges .badge { padding: 2px 7px; font-size: 10.5px; }
+    .srv-meta { font-size: 12px; color: var(--text-muted); font-family: var(--mono); display: flex; justify-content: space-between; gap: 8px; }
+    .srv-sni { margin-top: 6px; font-size: 11.5px; color: var(--text-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .sidebar-footer { border-top: 1px solid var(--border-soft); padding-top: 12px; display: flex; flex-direction: column; gap: 8px; }
 
-    .sidebar-footer {
-      border-top: 1px solid var(--border-soft);
-      padding-top: 12px;
-      display: flex;
-      flex-direction: column;
-      gap: 8px;
-    }
-
-    .main {
-      padding: 22px 26px 40px;
-      max-width: 1440px;
-      width: 100%;
-      min-width: 0;
-    }
-
+    .main { padding: 22px 26px 40px; max-width: 1440px; width: 100%; min-width: 0; }
     .topbar {
-      background: var(--bg-panel);
-      border: 1px solid var(--border);
-      border-radius: var(--radius);
-      padding: 16px 20px;
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      justify-content: space-between;
-      gap: 14px;
-      margin-bottom: 18px;
-      box-shadow: var(--shadow);
+      background: var(--bg-panel); border: 1px solid var(--border); border-radius: var(--radius);
+      padding: 16px 20px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+      gap: 14px; margin-bottom: 18px; box-shadow: var(--shadow);
     }
-
-    .topbar-left h1 {
-      margin: 0;
-      font-size: 20px;
-      font-weight: 700;
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      flex-wrap: wrap;
-    }
-    .topbar-tags {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 8px;
-      margin-top: 6px;
-    }
-
-    .topbar-actions {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 8px;
-      align-items: center;
-    }
+    .topbar-left h1 { margin: 0; font-size: 20px; font-weight: 700; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .topbar-tags { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
+    .topbar-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 
     .tabs {
       display: flex;
@@ -464,97 +327,36 @@
       border-radius: 11px;
       background: var(--bg-panel);
     }
-    table {
-      width: 100%;
-      border-collapse: collapse;
-      font-size: 13px;
-    }
-    th, td {
-      text-align: left;
-      padding: 10px 12px;
-      border-bottom: 1px solid var(--border-soft);
-    }
-    th {
-      font-size: 11.5px;
-      text-transform: uppercase;
-      letter-spacing: 0.05em;
-      color: var(--text-muted);
-      background: rgba(255, 255, 255, 0.02);
-      position: sticky;
-      top: 0;
-    }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--border-soft); }
+    th { font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text-muted); background: rgba(255, 255, 255, 0.02); position: sticky; top: 0; }
     tr:last-child td { border-bottom: none; }
     tr.clickable-row { cursor: pointer; }
     tr.clickable-row:hover td { background: rgba(56, 189, 248, 0.06); }
     tr.selected-row td { background: rgba(56, 189, 248, 0.13); }
 
-    .toggle-pill {
-      cursor: pointer;
-      border: none;
-      font-family: inherit;
-    }
+    .toggle-pill { cursor: pointer; border: none; font-family: inherit; }
     .toggle-pill:hover { filter: brightness(1.15); }
     th.sortable { cursor: pointer; user-select: none; white-space: nowrap; }
     th.sortable:hover { color: var(--text); }
     .sort-ind { font-size: 10px; opacity: 0.75; margin-left: 4px; }
-    .quota-bar-track {
-      width: 100%;
-      max-width: 150px;
-      height: 4px;
-      border-radius: 999px;
-      background: rgba(148, 163, 184, 0.18);
-      overflow: hidden;
-      margin-top: 5px;
-    }
-    .quota-bar-fill {
-      height: 100%;
-      border-radius: 999px;
-      background: var(--green);
-      transition: width 0.25s ease;
-    }
+    .quota-bar-track { width: 100%; max-width: 150px; height: 4px; border-radius: 999px; background: rgba(148, 163, 184, 0.18); overflow: hidden; margin-top: 5px; }
+    .quota-bar-fill { height: 100%; border-radius: 999px; background: var(--green); transition: width 0.25s ease; }
     .quota-bar-fill.warn { background: var(--amber); }
     .quota-bar-fill.bad { background: var(--red); }
     .btn.btn-current-policy { opacity: 0.65; cursor: default; border-style: dashed; }
 
     /* QR */
-    .qr-box {
-      background: #ffffff;
-      border-radius: 14px;
-      padding: 14px;
-      width: fit-content;
-      margin: 8px auto 12px;
-      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
-    }
-    .qr-box svg {
-      display: block;
-      width: 210px;
-      height: 210px;
-    }
+    .qr-box { background: #ffffff; border-radius: 14px; padding: 14px; width: fit-content; margin: 8px auto 12px; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35); }
+    .qr-box svg { display: block; width: 210px; height: 210px; }
     .code-box {
-      background: var(--bg-panel);
-      border: 1px solid var(--border);
-      border-radius: 9px;
-      padding: 10px;
-      font-family: var(--mono);
-      font-size: 11.5px;
-      color: #cbd5e1;
-      word-break: break-all;
-      max-height: 92px;
-      overflow-y: auto;
+      background: var(--bg-panel); border: 1px solid var(--border); border-radius: 9px; padding: 10px;
+      font-family: var(--mono); font-size: 11.5px; color: #cbd5e1; word-break: break-all; max-height: 92px; overflow-y: auto;
     }
     .log-viewer {
-      background: #050911;
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      padding: 12px;
-      font-family: var(--mono);
-      font-size: 12px;
-      line-height: 1.55;
-      color: #cbd5e1;
-      max-height: 360px;
-      overflow: auto;
-      white-space: pre-wrap;
-      word-break: break-word;
+      background: #050911; border: 1px solid var(--border); border-radius: 10px; padding: 12px;
+      font-family: var(--mono); font-size: 12px; line-height: 1.55; color: #cbd5e1; max-height: 360px; overflow: auto;
+      white-space: pre-wrap; word-break: break-word;
     }
 
     /* Модальные окна */
@@ -969,6 +771,9 @@
                 <input class="input" id="scanCustomDomains" placeholder="Или свой домен: csc.fi, uva.nl" style="flex:1; min-width:190px">
                 <button class="btn btn-primary" id="btnRunScan">Запустить скан</button>
               </div>
+              <label style="display:flex; align-items:center; gap:7px; margin-top:10px; font-size:12.5px; color:var(--text-muted); cursor:pointer">
+                <input type="checkbox" id="chkScanFromVps"> Сканировать с активного VPS по SSH (реальный пинг и доступность VPS ↔ донор)
+              </label>
             </div>
 
             <div class="card">
@@ -987,7 +792,7 @@
 
           <div class="card">
             <div class="card-header">
-              <h3 class="card-title">Результаты проверки доменов <span class="badge badge-info" id="scanCountBadge">0</span></h3>
+              <h3 class="card-title">Результаты проверки доменов <span class="badge badge-info" id="scanCountBadge">0</span> <span class="badge badge-neutral" id="scanSourceBadge" style="display:none"></span></h3>
             </div>
             <div class="table-wrap" style="max-height:500px">
               <table>
@@ -1294,6 +1099,7 @@
       clientSort: { key: "", dir: "asc" },
       telUpdatedMap: {},
       lastScanResults: [],
+      lastScanSource: "",
       sshOkMap: {},
       pendingInstallKeyMap: {},
       importBusyIds: new Set(),
@@ -1415,23 +1221,27 @@
       }
     }
 
+    async function fetchQrPngBlob(text) {
+      const res = await fetch("/api/qr/png", {
+        method: "POST",
+        headers: { "X-Radar-Token": RADAR_TOKEN, "Content-Type": "application/json" },
+        body: JSON.stringify({ data: text }),
+      });
+      if (!res.ok) {
+        let errMsg = `Ошибка генерации PNG (${res.status})`;
+        try { const j = await res.json(); if (j.error) errMsg = j.error; } catch (_) {}
+        throw new Error(errMsg);
+      }
+      return await res.blob();
+    }
+
     async function copyQrPngToClipboard(text, fallbackFilename = "qr.png") {
       if (!text) {
         showToast("Нет ссылки для генерации QR", "warn");
         return;
       }
       try {
-        const res = await fetch("/api/qr/png", {
-          method: "POST",
-          headers: { "X-Radar-Token": RADAR_TOKEN, "Content-Type": "application/json" },
-          body: JSON.stringify({ data: text }),
-        });
-        if (!res.ok) {
-          let errMsg = "Не удалось сформировать PNG";
-          try { const j = await res.json(); if (j.error) errMsg = j.error; } catch (_) {}
-          throw new Error(errMsg);
-        }
-        const blob = await res.blob();
+        const blob = await fetchQrPngBlob(text);
         if (navigator.clipboard && window.ClipboardItem) {
           await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
           showToast("Картинка QR скопирована — жмите Ctrl+V в Telegram!", "ok");
@@ -1776,39 +1586,21 @@
       }
 
       $("kpiDonor").textContent = srv.active_donor || "—";
-      const btnBlockRu = $("btnBlockRu");
-      const btnAllowRu = $("btnAllowRu");
-      if (srv.ru_policy === "block") {
-        $("kpiRuSub").textContent = "Политика РФ: блокируется на VPS";
-        $("ruPolicyBadge").className = "badge badge-ok";
-        $("ruPolicyBadge").textContent = "block russia ВКЛЮЧЁН";
-        btnBlockRu.textContent = "✓ Блокировка РФ включена";
-        btnBlockRu.disabled = true;
-        btnBlockRu.classList.add("btn-current-policy");
-        btnAllowRu.textContent = "Разрешить РФ на VPS";
-        btnAllowRu.disabled = false;
-        btnAllowRu.classList.remove("btn-current-policy");
-      } else if (srv.ru_policy === "allow") {
-        $("kpiRuSub").textContent = "Политика РФ: разрешена на VPS";
-        $("ruPolicyBadge").className = "badge badge-warn";
-        $("ruPolicyBadge").textContent = "block russia ОТКЛЮЧЁН";
-        btnBlockRu.textContent = "Блокировать РФ на VPS";
-        btnBlockRu.disabled = false;
-        btnBlockRu.classList.remove("btn-current-policy");
-        btnAllowRu.textContent = "✓ Трафик РФ разрешён";
-        btnAllowRu.disabled = true;
-        btnAllowRu.classList.add("btn-current-policy");
-      } else {
-        $("kpiRuSub").textContent = "Нажмите «Обновить с VPS» для проверки";
-        $("ruPolicyBadge").className = "badge badge-neutral";
-        $("ruPolicyBadge").textContent = "Статус неизвестен";
-        btnBlockRu.textContent = "Блокировать РФ на VPS";
-        btnBlockRu.disabled = false;
-        btnBlockRu.classList.remove("btn-current-policy");
-        btnAllowRu.textContent = "Разрешить РФ на VPS";
-        btnAllowRu.disabled = false;
-        btnAllowRu.classList.remove("btn-current-policy");
-      }
+      const ruCfg = srv.ru_policy === "block"
+        ? ["Политика РФ: блокируется на VPS", "badge badge-ok", "block russia ВКЛЮЧЁН", "✓ Блокировка РФ включена", true, "Разрешить РФ на VPS", false]
+        : srv.ru_policy === "allow"
+          ? ["Политика РФ: разрешена на VPS", "badge badge-warn", "block russia ОТКЛЮЧЁН", "Блокировать РФ на VPS", false, "✓ Трафик РФ разрешён", true]
+          : ["Нажмите «Обновить с VPS» для проверки", "badge badge-neutral", "Статус неизвестен", "Блокировать РФ на VPS", false, "Разрешить РФ на VPS", false];
+      $("kpiRuSub").textContent = ruCfg[0];
+      $("ruPolicyBadge").className = ruCfg[1];
+      $("ruPolicyBadge").textContent = ruCfg[2];
+      const setPolicyBtn = (btn, text, current) => {
+        btn.textContent = text;
+        btn.disabled = current;
+        btn.classList.toggle("btn-current-policy", current);
+      };
+      setPolicyBtn($("btnBlockRu"), ruCfg[3], ruCfg[4]);
+      setPolicyBtn($("btnAllowRu"), ruCfg[5], ruCfg[6]);
 
       if (!$("targetDonorInput").value) {
         $("targetDonorInput").value = srv.active_donor || "";
@@ -2604,34 +2396,43 @@
       });
     }
 
-    async function enableSniffing(btn) {
+    async function runServerMutation(btn, busyText, url, extraPayload = {}, opts = {}) {
       const srv = getActiveServer();
-      if (!srv) return;
+      if (!srv) return null;
+      if (opts.confirmFn && !confirm(opts.confirmFn(srv))) return null;
       const reqId = srv.id;
-      await withButtonBusy(btn, "Включаю...", async () => {
-        const res = await api("/api/servers/enable-sniffing", "POST", { id: reqId });
+      let outRes = null;
+      await withButtonBusy(btn, busyText, async () => {
+        const res = await api(url, "POST", { id: reqId, ...extraPayload });
         if (getActiveServer()?.id !== reqId) return;
         if (handleNeedsKey(res)) return;
         if (!res.ok) {
-          showToast(res.error || "Не удалось включить Sniffing", "bad");
+          showToast(res.error || opts.errMsg || "Ошибка выполнения операции", "bad");
           return;
         }
-        showToast("Sniffing (http/tls/quic) включён и x-ui перезапущен", "ok");
-        await importFromVps($("btnImportVps"), true);
+        outRes = res;
+        if (opts.onSuccess) await opts.onSuccess(res, srv);
+        if (opts.refreshClients) {
+          await importFromVps($("btnRefreshClients"), true);
+        } else if (opts.refreshVps !== false) {
+          await importFromVps($("btnImportVps"), true);
+        }
+      });
+      return outRes;
+    }
+
+    async function enableSniffing(btn) {
+      await runServerMutation(btn, "Включаю...", "/api/servers/enable-sniffing", {}, {
+        errMsg: "Не удалось включить Sniffing",
+        onSuccess: () => showToast("Sniffing (http/tls/quic) включён и x-ui перезапущен", "ok"),
       });
     }
 
     async function restartXui(btn) {
-      const srv = getActiveServer();
-      if (!srv) return;
-      const reqId = srv.id;
-      if (!confirm(`Перезапустить службу x-ui на ${srv.vps_ip}? (Активные соединения переподключатся за 1-2 сек)`)) return;
-      await withButtonBusy(btn, "Перезапуск...", async () => {
-        const res = await api("/api/servers/xui-restart", "POST", { id: reqId });
-        if (getActiveServer()?.id !== reqId) return;
-        if (handleNeedsKey(res)) return;
-        showToast(res.ok ? res.message : (res.error || "Ошибка перезапуска"), res.ok ? "ok" : "bad");
-        if (res.ok) await importFromVps($("btnImportVps"), true);
+      await runServerMutation(btn, "Перезапуск...", "/api/servers/xui-restart", {}, {
+        confirmFn: (srv) => `Перезапустить службу x-ui на ${srv.vps_ip}? (Активные соединения переподключатся за 1-2 сек)`,
+        errMsg: "Ошибка перезапуска",
+        onSuccess: (res) => showToast(res.message, "ok"),
       });
     }
 
@@ -2678,62 +2479,38 @@
     }
 
     async function restoreBackup(folder, btn) {
-      const srv = getActiveServer();
-      if (!srv || !folder) return;
-      const reqId = srv.id;
-      if (!confirm(`Восстановить базу x-ui.db на сервере ${srv.vps_ip} из копии ${folder}?\n(Текущая база на сервере сохранится в x-ui.db.pre-restore.)`)) return;
-      await withButtonBusy(btn, "Откат...", async () => {
-        const res = await api("/api/servers/restore", "POST", { id: reqId, folder });
-        if (getActiveServer()?.id !== reqId) return;
-        if (handleNeedsKey(res)) return;
-        if (!res.ok) {
-          showToast(res.error || "Ошибка восстановления", "bad");
-          return;
-        }
-        showToast(res.message || "База восстановлена", "ok");
-        await importFromVps($("btnImportVps"), true);
+      if (!folder) return;
+      await runServerMutation(btn, "Откат...", "/api/servers/restore", { folder }, {
+        confirmFn: (srv) => `Восстановить базу x-ui.db на сервере ${srv.vps_ip} из копии ${folder}?\n(Текущая база на сервере сохранится в x-ui.db.pre-restore.)`,
+        errMsg: "Ошибка восстановления",
+        onSuccess: (res) => showToast(res.message || "База восстановлена", "ok"),
       });
     }
 
     async function addClient(btn) {
-      const srv = getActiveServer();
-      if (!srv) return;
-      const reqId = srv.id;
       const email = $("newClientEmail").value.trim();
       if (!email) {
         showToast("Введите имя клиента (напр. iphone)", "bad");
         return;
       }
-      await withButtonBusy(btn, "Создание...", async () => {
-        const res = await api("/api/servers/client-add", "POST", { id: reqId, email });
-        if (getActiveServer()?.id !== reqId) return;
-        if (handleNeedsKey(res)) return;
-        if (!res.ok) {
-          showToast(res.error || "Не удалось добавить клиента", "bad");
-          return;
-        }
-        $("newClientEmail").value = "";
-        appState.selectedClientEmail = res.email;
-        showResultQrModal(`Клиент ${res.email} добавлен`, "Отправьте QR-код или ссылку на устройство", res.vless, res.qr_svg, `${res.email}.svg`);
-        showToast(`Клиент ${res.email} создан`, "ok");
-        await importFromVps($("btnRefreshClients"), true);
+      await runServerMutation(btn, "Создание...", "/api/servers/client-add", { email }, {
+        errMsg: "Не удалось добавить клиента",
+        refreshClients: true,
+        onSuccess: (res) => {
+          $("newClientEmail").value = "";
+          appState.selectedClientEmail = res.email;
+          showResultQrModal(`Клиент ${res.email} добавлен`, "Отправьте QR-код или ссылку на устройство", res.vless, res.qr_svg, `${res.email}.svg`);
+          showToast(`Клиент ${res.email} создан`, "ok");
+        },
       });
     }
 
     async function toggleClient(email, enable, btn) {
-      const srv = getActiveServer();
-      if (!srv || !email) return;
-      const reqId = srv.id;
-      await withButtonBusy(btn, "...", async () => {
-        const res = await api("/api/servers/client-toggle", "POST", { id: reqId, email, enable });
-        if (getActiveServer()?.id !== reqId) return;
-        if (handleNeedsKey(res)) return;
-        if (!res.ok) {
-          showToast(res.error || "Не удалось переключить клиента", "bad");
-          return;
-        }
-        showToast(enable ? `Клиент ${email} включён` : `Клиент ${email} отключён`, "ok");
-        await importFromVps($("btnRefreshClients"), true);
+      if (!email) return;
+      await runServerMutation(btn, "...", "/api/servers/client-toggle", { email, enable }, {
+        errMsg: "Не удалось переключить клиента",
+        refreshClients: true,
+        onSuccess: () => showToast(enable ? `Клиент ${email} включён` : `Клиент ${email} отключён`, "ok"),
       });
     }
 
@@ -2792,80 +2569,77 @@
         return;
       }
 
-      const reqId = srv.id;
-      const payload = {
-        id: reqId,
-        email: $("limEmail").value,
+      const email = $("limEmail").value;
+      await runServerMutation($("btnSubmitLimitsForm"), "Сохранение...", "/api/servers/client-limits", {
+        email,
         total_gb: totalGb,
         days_valid: daysValid,
         limit_ip: limitIp,
         after_first: $("limAfterFirst").checked,
-      };
-      await withButtonBusy($("btnSubmitLimitsForm"), "Сохранение...", async () => {
-        const res = await api("/api/servers/client-limits", "POST", payload);
-        if (getActiveServer()?.id !== reqId) return;
-        if (handleNeedsKey(res)) return;
-        if (!res.ok) {
-          showToast(res.error || "Ошибка сохранения лимитов", "bad");
-          return;
-        }
-        closeModal("limitsModal");
-        showToast(`Лимиты для ${payload.email} сохранены`, "ok");
-        await importFromVps($("btnRefreshClients"), true);
+      }, {
+        errMsg: "Ошибка сохранения лимитов",
+        refreshClients: true,
+        onSuccess: () => {
+          closeModal("limitsModal");
+          showToast(`Лимиты для ${email} сохранены`, "ok");
+        },
       });
     }
 
     async function resetClientTraffic(btn) {
-      const srv = getActiveServer();
       const email = ($("limEmail").value || "").trim();
-      if (!srv || !email) return;
-      const reqId = srv.id;
-      if (!confirm(`Сбросить счётчик трафика (входящий и исходящий в 0) для клиента "${email}"?`)) return;
-      await withButtonBusy(btn, "Сброс...", async () => {
-        const res = await api("/api/servers/client-reset-traffic", "POST", { id: reqId, email });
-        if (getActiveServer()?.id !== reqId) return;
-        if (handleNeedsKey(res)) return;
-        if (!res.ok) {
-          showToast(res.error || "Не удалось сбросить трафик", "bad");
-          return;
-        }
-        closeModal("limitsModal");
-        const hint = res.was_disabled ? " (клиент отключён — нажмите «Отключён», чтобы снова включить)" : "";
-        showToast(`Трафик клиента ${email} сброшен${hint}`, res.was_disabled ? "warn" : "ok");
-        await importFromVps($("btnRefreshClients"), true);
+      if (!email) return;
+      await runServerMutation(btn, "Сброс...", "/api/servers/client-reset-traffic", { email }, {
+        confirmFn: () => `Сбросить счётчик трафика (входящий и исходящий в 0) для клиента "${email}"?`,
+        errMsg: "Не удалось сбросить трафик",
+        refreshClients: true,
+        onSuccess: (res) => {
+          closeModal("limitsModal");
+          const hint = res.was_disabled ? " (клиент отключён — нажмите «Отключён», чтобы снова включить)" : "";
+          showToast(`Трафик клиента ${email} сброшен${hint}`, res.was_disabled ? "warn" : "ok");
+        },
       });
     }
 
     async function deleteClient(email, btn) {
-      const srv = getActiveServer();
-      if (!srv || !email) return;
-      const reqId = srv.id;
-      if (!confirm(`Удалить клиента "${email}" из VLESS inbound на VPS?`)) return;
-      await withButtonBusy(btn, "...", async () => {
-        const res = await api("/api/servers/client-delete", "POST", { id: reqId, email });
-        if (getActiveServer()?.id !== reqId) return;
-        if (handleNeedsKey(res)) return;
-        if (!res.ok) {
-          showToast(res.error || "Не удалось удалить клиента", "bad");
-          return;
-        }
-        showToast(`Клиент ${email} удалён`, "info");
-        await importFromVps($("btnRefreshClients"), true);
+      if (!email) return;
+      await runServerMutation(btn, "...", "/api/servers/client-delete", { email }, {
+        confirmFn: () => `Удалить клиента "${email}" из VLESS inbound на VPS?`,
+        errMsg: "Не удалось удалить клиента",
+        refreshClients: true,
+        onSuccess: () => showToast(`Клиент ${email} удалён`, "info"),
       });
     }
 
     async function runScan(btn) {
       const region = $("scanRegion").value;
       const domains = $("scanCustomDomains").value.trim();
-      await withButtonBusy(btn, "Сканирую...", async () => {
-        const res = await api("/api/scan", "POST", domains ? { domains } : { region });
+      const fromVps = Boolean($("chkScanFromVps") && $("chkScanFromVps").checked);
+      const srv = getActiveServer();
+      if (fromVps && !srv) {
+        showToast("Добавьте сервер для сканирования с VPS или снимите галочку.", "warn");
+        return;
+      }
+      const reqId = srv ? srv.id : "";
+      const payload = domains ? { domains } : { region };
+      if (fromVps) {
+        payload.from_vps = true;
+        payload.id = reqId;
+      }
+      await withButtonBusy(btn, fromVps ? "Сканирую с VPS..." : "Сканирую...", async () => {
+        const res = await api("/api/scan", "POST", payload);
+        if (fromVps && getActiveServer()?.id === reqId && handleNeedsKey(res)) return;
         if (!res.ok) {
           showToast(res.error || "Ошибка сканирования", "bad");
           return;
         }
         appState.lastScanResults = res.results || [];
+        appState.lastScanSource = res.source === "vps"
+          ? `С VPS ${res.vps_ip || (srv ? srv.vps_ip : "")}`.trim()
+          : "С ПК";
         renderScanTable();
-        showToast(`Проверено доменов: ${res.count}`, "ok");
+        const srcSuffix = res.source === "vps" ? " (с VPS)" : " (с ПК)";
+        showToast(`Проверено доменов: ${res.count}${srcSuffix}`, "ok");
         if (Array.isArray(res.invalid_domains) && res.invalid_domains.length) {
           showToast(`Пропущены некорректные домены: ${res.invalid_domains.join(", ")}`, "warn");
         }
@@ -2875,6 +2649,15 @@
     function renderScanTable() {
       const list = appState.lastScanResults || [];
       $("scanCountBadge").textContent = String(list.length);
+      const srcBadge = $("scanSourceBadge");
+      if (srcBadge) {
+        if (appState.lastScanSource && list.length) {
+          srcBadge.textContent = appState.lastScanSource;
+          srcBadge.style.display = "inline-flex";
+        } else {
+          srcBadge.style.display = "none";
+        }
+      }
       const tbody = $("scanTableBody");
       if (!list.length) {
         tbody.innerHTML = `<tr><td colspan="9" style="color:var(--text-muted); text-align:center; padding:26px">Результатов нет.</td></tr>`;
@@ -2893,17 +2676,22 @@
           : (r.http_checked || r.http_status > 0
               ? `<span class="badge badge-ok">Direct</span>`
               : `<span class="badge badge-warn" title="HTTP-заголовки не получены, CDN не подтверждён">Не проверен</span>`);
+        const ruTag = r.is_ru_domain ? ` <span class="badge badge-bad" title="${escapeHtml(r.verdict || "Домен зоны РФ не подходит для зарубежного REALITY")}">Зона РФ</span>` : "";
+        const verdictNote = (r.is_ru_domain || r.grade === "UNUSABLE" || r.grade === "FAIL") && r.verdict
+          ? `<div style="font-size:11px;color:#fca5a5;margin-top:2px">${escapeHtml(r.verdict)}</div>`
+          : "";
+        const pickCls = r.is_ru_domain ? "btn btn-sm btn-danger btn-pick-sni" : "btn btn-sm btn-primary btn-pick-sni";
         return `
           <tr>
-            <td><strong>${escapeHtml(r.domain)}</strong><div style="font-size:11px;color:var(--text-dim)">${escapeHtml(r.ip || "")}</div></td>
+            <td><strong>${escapeHtml(r.domain)}</strong>${ruTag}<div style="font-size:11px;color:var(--text-dim)">${escapeHtml(r.ip || "")}</div>${verdictNote}</td>
             <td>${r.supports_tls13 ? '<span class="badge badge-ok">TLS 1.3</span>' : `<span class="badge badge-bad">${escapeHtml(r.tls_version)}</span>`}</td>
             <td>${r.supports_h2 ? '<span class="badge badge-ok">h2</span>' : '<span class="badge badge-warn">нет h2</span>'}</td>
             <td class="badge-mono" title="${escapeHtml(r.redirect_location || "")}">${escapeHtml(httpStr)}</td>
             <td>${cdnStr}</td>
             <td class="badge-mono">${r.total_rtt_ms ? `${r.total_rtt_ms} ms` : "—"}</td>
             <td><strong>${r.score}</strong>/100</td>
-            <td><span class="badge ${gradeCls}">${escapeHtml(r.grade)}</span></td>
-            <td><button class="btn btn-sm btn-primary btn-pick-sni" data-domain="${escapeHtml(r.domain)}">Выбрать</button></td>
+            <td title="${escapeHtml(r.verdict || "")}"><span class="badge ${gradeCls}">${escapeHtml(r.grade)}</span></td>
+            <td><button class="${pickCls}" data-domain="${escapeHtml(r.domain)}" data-ru="${r.is_ru_domain ? "1" : "0"}">Выбрать</button></td>
           </tr>
         `;
       }).join("");
@@ -2911,55 +2699,37 @@
       tbody.querySelectorAll(".btn-pick-sni").forEach((btn) => {
         btn.addEventListener("click", () => {
           $("targetDonorInput").value = btn.dataset.domain;
-          showToast(`Выбран кандидат: ${btn.dataset.domain}`, "info");
+          if (btn.dataset.ru === "1") {
+            showToast(`Внимание: ${btn.dataset.domain} — домен зоны РФ, не рекомендуется для зарубежного REALITY!`, "warn");
+          } else {
+            showToast(`Выбран кандидат: ${btn.dataset.domain}`, "info");
+          }
         });
       });
     }
 
     async function switchDonor(btn) {
-      const srv = getActiveServer();
-      if (!srv) return;
-      const reqId = srv.id;
       const domain = $("targetDonorInput").value.trim();
-      const force = $("chkForceSwitch").checked;
       if (!domain) {
         showToast("Укажите домен SNI", "bad");
         return;
       }
-      await withButtonBusy(btn, "Применяю на VPS...", async () => {
-        const res = await api("/api/servers/switch-donor", "POST", { id: reqId, domain, force });
-        if (getActiveServer()?.id !== reqId) return;
-        if (handleNeedsKey(res)) return;
-        if (!res.ok) {
-          showToast(res.error || "Не удалось сменить SNI", "bad");
-          return;
-        }
-        showResultQrModal(
-          `SNI сменён на ${res.sni}`,
-          "Не забудьте обновить ссылку подключения на ваших устройствах!",
-          res.vless,
-          res.qr_svg,
-          `vless-${res.sni}.svg`
-        );
-        showToast(`Донор изменён на ${res.sni}`, "ok");
-        await importFromVps($("btnImportVps"), true);
+      await runServerMutation(btn, "Применяю на VPS...", "/api/servers/switch-donor", {
+        domain,
+        force: $("chkForceSwitch").checked,
+      }, {
+        errMsg: "Не удалось сменить SNI",
+        onSuccess: (res) => {
+          showResultQrModal(`SNI сменён на ${res.sni}`, "Не забудьте обновить ссылку подключения на ваших устройствах!", res.vless, res.qr_svg, `vless-${res.sni}.svg`);
+          showToast(`Донор изменён на ${res.sni}`, "ok");
+        },
       });
     }
 
     async function saveRealitySettings(opts, btn) {
-      const srv = getActiveServer();
-      if (!srv) return;
-      const reqId = srv.id;
-      await withButtonBusy(btn, "Применяю...", async () => {
-        const res = await api("/api/servers/reality-settings", "POST", { id: reqId, ...opts });
-        if (getActiveServer()?.id !== reqId) return;
-        if (handleNeedsKey(res)) return;
-        if (!res.ok) {
-          showToast(res.error || "Не удалось обновить параметры REALITY", "bad");
-          return;
-        }
-        showToast(`Обновлено (fp=${res.fp}, sid=${res.sid}) — обновляю ссылки клиентов...`, "ok");
-        await importFromVps($("btnImportVps"), true);
+      await runServerMutation(btn, "Применяю...", "/api/servers/reality-settings", opts, {
+        errMsg: "Не удалось обновить параметры REALITY",
+        onSuccess: (res) => showToast(`Обновлено (fp=${res.fp}, sid=${res.sid}) — обновляю ссылки клиентов...`, "ok"),
       });
     }
 
@@ -3073,36 +2843,24 @@
     $("btnBlockRu").addEventListener("click", (e) => setRuPolicy(true, e.currentTarget));
     $("btnAllowRu").addEventListener("click", (e) => setRuPolicy(false, e.currentTarget));
 
-    $("chkAutoTel").addEventListener("change", (e) => {
-      if (appState.autoTelTimer) {
-        clearInterval(appState.autoTelTimer);
-        appState.autoTelTimer = null;
-      }
-      if (e.currentTarget.checked && !appState.autoTimersStopped) {
-        appState.autoTelTimer = setInterval(() => {
-          if (appState.autoTimersStopped || appState.telBusy) return;
-          if ($("tab-overview").classList.contains("active")) {
-            importFromVps(null, true);
-          }
-        }, 15000);
-      }
-    });
-
-    $("chkAutoLogs").addEventListener("change", (e) => {
-      if (appState.autoLogsTimer) {
-        clearInterval(appState.autoLogsTimer);
-        appState.autoLogsTimer = null;
-      }
-      if (e.currentTarget.checked && !appState.autoTimersStopped) {
-        loadLogs(null);
-        appState.autoLogsTimer = setInterval(() => {
-          if (appState.autoTimersStopped || appState.logsBusy) return;
-          if ($("tab-advanced").classList.contains("active")) {
-            loadLogs(null);
-          }
-        }, 15000);
-      }
-    });
+    function bindAutoTimer(chkId, timerKey, busyKey, tabId, actionFn, runNow = false) {
+      $(chkId).addEventListener("change", (e) => {
+        if (appState[timerKey]) {
+          clearInterval(appState[timerKey]);
+          appState[timerKey] = null;
+        }
+        if (e.currentTarget.checked && !appState.autoTimersStopped) {
+          if (runNow) actionFn();
+          appState[timerKey] = setInterval(() => {
+            if (!appState.autoTimersStopped && !appState[busyKey] && $(tabId).classList.contains("active")) {
+              actionFn();
+            }
+          }, 15000);
+        }
+      });
+    }
+    bindAutoTimer("chkAutoTel", "autoTelTimer", "telBusy", "tab-overview", () => importFromVps(null, true));
+    bindAutoTimer("chkAutoLogs", "autoLogsTimer", "logsBusy", "tab-advanced", () => loadLogs(null), true);
 
     document.querySelectorAll(".modal-backdrop").forEach((bd) => {
       bd.addEventListener("click", (ev) => {
@@ -3137,10 +2895,14 @@
       renderWorkspace();
     });
 
+    function bindEnterKey(inputId, fn) {
+      $(inputId).addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter") { ev.preventDefault(); fn(); }
+      });
+    }
+
     $("btnAddClient").addEventListener("click", (e) => addClient(e.currentTarget));
-    $("newClientEmail").addEventListener("keydown", (ev) => {
-      if (ev.key === "Enter") { ev.preventDefault(); addClient($("btnAddClient")); }
-    });
+    bindEnterKey("newClientEmail", () => addClient($("btnAddClient")));
     $("btnRefreshClients").addEventListener("click", (e) => importFromVps(e.currentTarget, false));
     $("clientFilter").addEventListener("input", renderClientsTable);
     document.querySelectorAll("th.sortable[data-sort]").forEach((th) => {
@@ -3159,22 +2921,9 @@
     $("btnCopyQrPng").addEventListener("click", () => copyQrPngToClipboard($("clientVlessText").textContent, `${appState.selectedClientEmail || "qr"}.png`));
     $("btnSaveClientQrPng").addEventListener("click", async () => {
       const vless = $("clientVlessText").textContent;
-      if (!vless) {
-        showToast("Нет ссылки для генерации PNG", "warn");
-        return;
-      }
+      if (!vless) return showToast("Нет ссылки для генерации PNG", "warn");
       try {
-        const res = await fetch("/api/qr/png", {
-          method: "POST",
-          headers: { "X-Radar-Token": RADAR_TOKEN, "Content-Type": "application/json" },
-          body: JSON.stringify({ data: vless }),
-        });
-        if (!res.ok) {
-          let errMsg = `Ошибка генерации PNG (${res.status})`;
-          try { const j = await res.json(); if (j.error) errMsg = j.error; } catch (_) {}
-          throw new Error(errMsg);
-        }
-        downloadBlob(await res.blob(), `${appState.selectedClientEmail || "client"}.png`);
+        downloadBlob(await fetchQrPngBlob(vless), `${appState.selectedClientEmail || "client"}.png`);
       } catch (e) {
         showToast(e?.message || "Не удалось скачать PNG QR-код", "bad");
       }
@@ -3200,13 +2949,9 @@
     });
 
     $("btnRunScan").addEventListener("click", (e) => runScan(e.currentTarget));
-    $("scanCustomDomains").addEventListener("keydown", (ev) => {
-      if (ev.key === "Enter") { ev.preventDefault(); runScan($("btnRunScan")); }
-    });
+    bindEnterKey("scanCustomDomains", () => runScan($("btnRunScan")));
     $("btnSwitchDonor").addEventListener("click", (e) => switchDonor(e.currentTarget));
-    $("targetDonorInput").addEventListener("keydown", (ev) => {
-      if (ev.key === "Enter") { ev.preventDefault(); switchDonor($("btnSwitchDonor")); }
-    });
+    bindEnterKey("targetDonorInput", () => switchDonor($("btnSwitchDonor")));
 
     $("btnCopyHapp").addEventListener("click", () => copyText(appState.happLink, "Пресет Happ"));
     $("btnSaveHappQr").addEventListener("click", () => downloadSvg(appState.happQrSvg, "happ-ru-direct.svg"));
