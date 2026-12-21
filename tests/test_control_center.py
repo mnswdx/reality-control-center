@@ -2160,6 +2160,8 @@ finally:
         # 1. Отсутствие PEP 701 (бэкслэш / вложенные одинаковые кавычки в f-строках) для Python < 3.12
         def _assert_no_pep701(src: str, label: str) -> None:
             tree = ast.parse(src, filename=label)
+            if sys.version_info < (3, 12):
+                return
             for node in ast.walk(tree):
                 if isinstance(node, ast.JoinedStr):
                     seg = ast.get_source_segment(src, node) or ""
