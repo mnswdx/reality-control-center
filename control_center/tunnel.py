@@ -111,7 +111,9 @@ class TunnelManager:
 
     def _port_match_regex(self) -> re.Pattern:
         """Регулярное выражение с границами токена для точного совпадения локального порта (554 != 5541)."""
-        return re.compile(rf'(?:^|\s)["\']?(?:-L["\']?\s*["\']?)?{self.local_port}:(?:127\.0\.0\.1|localhost):\d+["\']?(?:\s|$)')
+        return re.compile(
+            rf'(?:^|\s)["\']?(?:-L["\']?\s*["\']?)?(?:127\.0\.0\.1:|localhost:|\[::1\]:)?{self.local_port}:(?:127\.0\.0\.1|localhost):\d+["\']?(?:\s|$)'
+        )
 
     @staticmethod
     def _extract_target_from_cmdline(cmdline: str) -> Optional[str]:
@@ -289,9 +291,10 @@ class TunnelManager:
         cmd = [
             "ssh",
             "-N",
-            "-L", f"{self.local_port}:127.0.0.1:{self.panel_port}",
+            "-L", f"127.0.0.1:{self.local_port}:127.0.0.1:{self.panel_port}",
             "-p", str(self.ssh_port),
             "-o", "ConnectTimeout=5",
+            "-o", "ExitOnForwardFailure=yes",
             "-o", "StrictHostKeyChecking=accept-new",
             "-o", "BatchMode=yes",
         ]
@@ -377,7 +380,7 @@ class TunnelManager:
                 return False, f"Сетевая ошибка SSH к {self.vps_ip}:{self.ssh_port}: {last_err_line}"
 
             if os.name == "nt" and is_auth_err:
-                forward_arg = f"{self.local_port}:127.0.0.1:{self.panel_port}"
+                forward_arg = f"127.0.0.1:{self.local_port}:127.0.0.1:{self.panel_port}"
                 target_arg = f"{self.ssh_user}@{self.vps_ip}"
                 ps_script = "\n".join([
                     f"$Host.UI.RawUI.WindowTitle = {_ps_single_quote(f'SSH-туннель {self.vps_ip}:{self.local_port}')}",
@@ -386,6 +389,7 @@ class TunnelManager:
                         "& ssh -N "
                         f"-L {_ps_single_quote(forward_arg)} "
                         f"-p {self.ssh_port} "
+                        "-o ExitOnForwardFailure=yes "
                         "-o StrictHostKeyChecking=accept-new "
                         "-o PubkeyAuthentication=no "
                         "-o PreferredAuthentications=password,keyboard-interactive "

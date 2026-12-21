@@ -92,6 +92,16 @@ def is_ru_routing_rule(r):
         return "geoip:ru" in (r.get("ip") or []) or "domain:ru" in (r.get("domain") or [])
     return False
 
+def is_ads_routing_rule(r):
+    if not isinstance(r, dict):
+        return False
+    if r.get("ruleTag") == "block ads":
+        return True
+    if r.get("outboundTag") == "blocked" and not r.get("ip") and not r.get("protocol"):
+        doms = r.get("domain") or []
+        return bool(doms) and all(d in ("geosite:category-ads-all", "geosite:category-ads") for d in doms)
+    return False
+
 def _v3_default(col_type):
     return 0 if any(t in str(col_type or "").upper() for t in ("INT", "BOOL", "NUM", "REAL")) else ""
 
@@ -243,8 +253,10 @@ def sync_client_v3_tables(cur, inbound_id, c_obj, overwrite_existing=True):
                 if not pk and cname not in ci_data and notnull and dflt_val is None:
                     ci_data[cname] = _v3_default(ctype)
             c_names = list(ci_data.keys())
+            cols_sql = ", ".join(f'"{c}"' for c in c_names)
+            q_sql = ", ".join("?" for _ in c_names)
             cur.execute(
-                f"INSERT INTO client_inbounds ({', '.join(f'\"{c}\"' for c in c_names)}) VALUES ({', '.join('?' for _ in c_names)})",
+                f"INSERT INTO client_inbounds ({cols_sql}) VALUES ({q_sql})",
                 [ci_data[c] for c in c_names],
             )
         elif "flow_override" in ci_cols:
@@ -374,6 +386,22 @@ def count_inbound_clients(cur, inbound_id, settings):
                 seen.add(k)
     return len(seen)
 
+def stop_xui_and_verify():
+    sr = subprocess.run(["systemctl", "stop", "x-ui"], capture_output=True, text=True)
+    last_st = ""
+    for attempt in range(4):
+        last_st = subprocess.run(["systemctl", "is-active", "x-ui"], capture_output=True, text=True).stdout.strip()
+        if last_st in ("inactive", "failed", "dead", "unknown", ""):
+            break
+        if attempt < 3:
+            time.sleep(0.4)
+    err_txt = (sr.stderr or sr.stdout or "").strip()
+    if sr.returncode != 0 and last_st in ("active", "activating", "deactivating", "reloading"):
+        return False, err_txt or f"systemctl stop код {sr.returncode}, статус: {last_st}"
+    if last_st in ("active", "activating", "deactivating", "reloading"):
+        return False, err_txt or f"служба x-ui осталась в статусе '{last_st}'"
+    return True, err_txt
+
 def start_xui_and_verify():
     sr = subprocess.run(["systemctl", "start", "x-ui"], capture_output=True, text=True)
     xui_act = False
@@ -399,7 +427,9 @@ _xui_stopped = False
 def stop_xui_for_write():
     global _xui_stopped
     if not _xui_stopped:
-        subprocess.run(["systemctl", "stop", "x-ui"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        ok_stop, stop_err = stop_xui_and_verify()
+        if not ok_stop:
+            raise RuntimeError(f"Не удалось остановить службу x-ui перед записью: {stop_err}")
         _xui_stopped = True
 
 conn = None

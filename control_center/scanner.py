@@ -186,8 +186,12 @@ class RealityScanner:
             own_ssl.sendall(request_bytes)
 
             response_data = b""
-            own_ssl.settimeout(2.0)
+            deadline = time.monotonic() + 2.5
             while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                own_ssl.settimeout(min(2.0, remaining))
                 chunk = own_ssl.recv(2048)
                 if not chunk:
                     break

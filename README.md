@@ -1,6 +1,6 @@
 # 🎛️ Reality Control Center
 
-[![Version: v1.5.9-beta](https://img.shields.io/badge/Version-v1.5.9--beta-orange.svg)](https://github.com/mnswdx/reality-control-center)
+[![Version: v1.5.9](https://img.shields.io/badge/Version-v1.5.9-brightgreen.svg)](https://github.com/mnswdx/reality-control-center)
 [![Tests](https://github.com/mnswdx/reality-control-center/actions/workflows/tests.yml/badge.svg)](https://github.com/mnswdx/reality-control-center/actions/workflows/tests.yml)
 [![License: Unlicense](https://img.shields.io/badge/License-Unlicense-blue.svg)](LICENSE)
 [![Python: 3.10+](https://img.shields.io/badge/Python-3.10+-yellow.svg)]()
@@ -57,7 +57,7 @@ flowchart LR
 - **`Sentinel Watchdog`:** проверка доступности настроенного порта VLESS-REALITY (`vps_port`) и `SSH`, эмуляция реального `TLS 1.3` handshake к вашему ядру Xray, замер среднего пинга и джиттера с кэшированием отчёта по каждому VPS.
 - **Живая телеметрия VPS:** загрузка **CPU** (`%` и ядра), **RAM**, **Диска `/`**, аптайм, статус служб `x-ui` и `Xray`, версия `Xray-core`, число активных подключений прямо сейчас, тумблер **автообновления (15с)** и кнопка **«Перезапустить x-ui»**.
 - **1-Click доступ к `3x-ui`:** поднятие локального SSH-туннеля в фоне (с автоподбором свободного локального порта проброса при конфликте и неблокирующей кнопкой входа при парольном SSH), определение конфликта с туннелем другого VPS, открытие админки `3x-ui`, отображение логина и скрытого пароля с копированием в 1 клик.
-- **Серверная политика РФ (`block russia`) и Sniffing Xray:** включение и отключение блокировки трафика на `geoip:ru` и `.ru / .su / .рф` прямо в `xrayTemplateConfig` (с автоматическим выставлением `domainStrategy: IPIfNonMatch`), а также индикатор и кнопка включения **`Sniffing`** (`http`, `tls`, `quic`, `fakedns`).
+- **Серверная фильтрация (`block russia`, блокировка рекламы) и Sniffing Xray:** включение и отключение блокировки трафика на `geoip:ru` / `.ru .su .рф` и рекламных доменов (`geosite:category-ads-all`) прямо в `xrayTemplateConfig` (с автоматическим выставлением `domainStrategy: IPIfNonMatch`), а также индикатор и кнопка включения **`Sniffing`** (`http`, `tls`, `quic`, `fakedns`).
 - **Резервное копирование:** консистентный снимок `/etc/x-ui/x-ui.db` через `sqlite3.backup()` (включая WAL-журнал, без скачивания незафиксированной БД при сбое) и `/root/reality-forge-credentials.txt` в папку `backups/` + кнопки прямого скачивания `.db` и `.txt` из браузера.
 
 ### 3. Вкладка «Клиенты и QR-коды»
@@ -190,6 +190,7 @@ reality-control-center/
 | `POST /api/servers/client-reset-traffic` | Сброс счётчика трафика выбранного клиента |
 | `POST /api/servers/client-delete` | Удаление клиента |
 | `POST /api/servers/ru-policy` | Включение/отключение `block russia` на сервере |
+| `POST /api/servers/ads-policy` | Включение/отключение серверной блокировки рекламы (`geosite:category-ads-all`) |
 | `POST /api/servers/switch-donor` | Смена активного SNI на сервере |
 | `POST /api/servers/reality-settings` | Смена uTLS `fingerprint` и перегенерация `shortId` |
 | `POST /api/servers/xui-restart` | Перезапуск службы `x-ui` на VPS |
@@ -231,11 +232,13 @@ python -W default tests/test_control_center.py
 ```
 
 <details>
-<summary><b>Что нового в v1.5.9 (beta)</b></summary>
+<summary><b>Что нового в v1.5.9</b></summary>
 
-- **Фильтр российских зон (`.ru` / `.su` / `.рф`) в сканере и pre-flight:** домены РФ-зон (включая Punycode `.xn--p1ai`, `.moscow`, `.tatar`, `.рус` и др.) больше не получают `100/100 PERFECT` — сканер всегда помечает их как `0/100 UNUSABLE` с бейджем «Зона РФ» и объяснением риска детекта ТСПУ и сбоя fallback, а pre-flight в `switcher.py` и `switch_donor_for_server` блокирует их установку без флага «Принудительно».
-- **Сканирование SNI-доноров напрямую с активного VPS по SSH:** во вкладке «Сканер и смена SNI» добавлен режим проверки с активного VPS (`from_vps: true`), позволяющий измерять реальный маршрут `VPS ↔ донор` и выявлять блокировки IP вашего сервера со стороны сайта-донора (с бейджем источника «С ПК» / «С VPS»).
-- **DRY-рефакторинг кодовой базы (`-922` строки без потери функций):** `scan_domains_from_vps` переиспользует сам код `scanner.py`; объединены pre-flight проверка `evaluate_donor_scan`, SQL-хэлперы `3x-ui v3.x` в `xui_remote.py`, обёртка серверных роутов и пересчёт `vless://` в `web_server.py`, каркас серверных мутаций `runServerMutation` и утилиты в `index.html`, а также SQLite-фикстуры в тестах.
+- **Серверная блокировка рекламы (`geosite:category-ads-all`):** во вкладке «Обзор и Здоровье» и REST API (`POST /api/servers/ads-policy`) добавлено включение/отключение блокировки рекламных доменов на уровне Xray на VPS (с уникальным `ruleTag: "block ads"`, сохранением пользовательских правил и `block russia`).
+- **Фильтр российских зон (`.ru` / `.su` / `.рф`) и IDNA в сканере и pre-flight:** домены РФ-зон (включая кириллические `.рф`, `.москва`, `.рус`, `.дети` и Punycode `.xn--p1ai`) всегда помечаются как `0/100 UNUSABLE` с бейджем «Зона РФ», а `validate_active_donor` нормализует IDN-домены в Punycode; `/api/scan` поддерживает и строку, и JSON-массив `domains`.
+- **Сканирование SNI-доноров напрямую с активного VPS по SSH:** во вкладке «Сканер и смена SNI» добавлен режим проверки с активного VPS (`from_vps: true`) и опциональный pre-flight с VPS при смене донора, чтобы измерять реальный маршрут `VPS ↔ донор` и выявлять блокировки IP сервера.
+- **Исправления надёжности, безопасности и совместимости:** устранена несовместимость f-строки (PEP 701) с Python 3.8–3.11 в `xui_remote.py`; `switcher.py` переведён на `stdin` (`base64`) транспорт без лимита командной строки Windows; добавлена проверка остановки `x-ui` (`stop_xui_and_verify`) и консистентный `.pre-restore` через `sqlite3.backup()`; усилен `TunnelManager` (`127.0.0.1:` bind, `ExitOnForwardFailure=yes`, корректный статус `unknown`); исправлены дубли клиентов между инбаундами, удаление по `v3` UUID, спецсимволы в SQLite URI (`#`/`%`), дедлайн чтения в сканере и валидация `ServerProfile`/`RadarConfig`.
+- **DRY-рефакторинг кодовой базы:** `scan_domains_from_vps` переиспользует код `scanner.py`; объединены pre-flight проверка `evaluate_donor_scan`, SQL-хэлперы `3x-ui v3.x` в `xui_remote.py`, обёртка серверных роутов и пересчёт `vless://` в `web_server.py`, каркас серверных мутаций `runServerMutation` в `index.html`, а также SQLite-фикстуры в тестах.
 
 </details>
 

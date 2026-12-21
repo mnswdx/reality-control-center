@@ -662,23 +662,30 @@
               </div>
             </div>
 
-            <!-- Политика РФ и бэкап -->
+            <!-- Политика РФ, реклама и бэкап -->
             <div class="card">
               <div class="card-header">
-                <h3 class="card-title">Политика РФ (block russia) и бэкап</h3>
-                <span class="badge badge-neutral" id="ruPolicyBadge">Статус неизвестен</span>
+                <h3 class="card-title">Фильтрация (РФ / реклама) и бэкап</h3>
+                <div class="row" style="gap:6px">
+                  <span class="badge badge-neutral" id="ruPolicyBadge">РФ: ?</span>
+                  <span class="badge badge-neutral" id="adsPolicyBadge">Реклама: ?</span>
+                </div>
               </div>
               <p class="card-desc">
-                Если блокировка включена, трафик на российские IP и <code>.ru / .su / .рф</code> сбрасывается прямо на VPS. Для точного срабатывания правил по доменам у Inbound должен быть включён <code>Sniffing</code>.
+                Блокировка трафика на российские IP / <code>.ru .su .рф</code> и рекламные домены (<code>geosite:category-ads-all</code>) прямо на VPS для всех клиентов. Для срабатывания доменных правил у Inbound должен быть включён <code>Sniffing</code>.
               </p>
               <div class="row" style="margin-bottom:10px">
                 <span class="badge badge-neutral" id="sniffingBadge">Sniffing: —</span>
                 <button class="btn btn-sm" id="btnEnableSniffing">Включить Sniffing на VPS</button>
                 <button class="btn btn-sm btn-warning" id="btnFixDomainStrategy" style="display:none" title="Переключить domainStrategy на IPIfNonMatch для фильтрации доменов за CDN">Включить IPIfNonMatch</button>
               </div>
-              <div class="row" style="margin-bottom:12px">
+              <div class="row" style="margin-bottom:8px">
                 <button class="btn btn-success" id="btnBlockRu">Блокировать РФ на VPS</button>
                 <button class="btn btn-warning" id="btnAllowRu">Разрешить РФ на VPS</button>
+              </div>
+              <div class="row" style="margin-bottom:12px">
+                <button class="btn btn-success" id="btnBlockAds">Блокировать рекламу</button>
+                <button class="btn btn-warning" id="btnAllowAds">Разрешить рекламу</button>
               </div>
               <div class="row">
                 <button class="btn btn-primary" id="btnCreateBackup">Создать бэкап x-ui.db</button>
@@ -1539,6 +1546,9 @@
         : srv.ru_policy === "allow"
           ? `<span class="badge badge-warn">РФ на сервере: ALLOW</span>`
           : `<span class="badge badge-neutral">РФ на сервере: не проверено</span>`;
+      const adsTag = srv.ads_policy === "block"
+        ? `<span class="badge badge-ok">Реклама: BLOCK</span>`
+        : "";
 
       const effLocalPort = appState.tunnelLocalPort || srv.panel_local_port;
       const tunnelConflict = Boolean(appState.tunnelActive && appState.tunnelOwnerIp && appState.tunnelOwnerIp !== srv.vps_ip);
@@ -1551,6 +1561,7 @@
         <span class="badge badge-neutral badge-mono">3x-ui: 127.0.0.1:${escapeHtml(effLocalPort)}${escapeHtml(srv.panel_path)}</span>
         ${sshTag}
         ${ruTag}
+        ${adsTag}
         ${conflictTag}
       `;
 
@@ -1601,6 +1612,16 @@
       };
       setPolicyBtn($("btnBlockRu"), ruCfg[3], ruCfg[4]);
       setPolicyBtn($("btnAllowRu"), ruCfg[5], ruCfg[6]);
+
+      const adsCfg = srv.ads_policy === "block"
+        ? ["badge badge-ok", "block ads ВКЛЮЧЁН", "✓ Реклама блокируется", true, "Разрешить рекламу", false]
+        : srv.ads_policy === "allow"
+          ? ["badge badge-neutral", "block ads ОТКЛЮЧЁН", "Блокировать рекламу", false, "✓ Реклама разрешена", true]
+          : ["badge badge-neutral", "Реклама: неизвестно", "Блокировать рекламу", false, "Разрешить рекламу", false];
+      $("adsPolicyBadge").className = adsCfg[0];
+      $("adsPolicyBadge").textContent = adsCfg[1];
+      setPolicyBtn($("btnBlockAds"), adsCfg[2], adsCfg[3]);
+      setPolicyBtn($("btnAllowAds"), adsCfg[4], adsCfg[5]);
 
       if (!$("targetDonorInput").value) {
         $("targetDonorInput").value = srv.active_donor || "";
@@ -2455,6 +2476,30 @@
       return changed;
     }
 
+    async function setAdsPolicy(blockAds, btn) {
+      const srv = getActiveServer();
+      if (!srv) return false;
+      const reqId = srv.id;
+      let changed = false;
+      await withButtonBusy(btn, "Применение...", async () => {
+        const res = await api("/api/servers/ads-policy", "POST", { id: reqId, block_ads: blockAds });
+        if (getActiveServer()?.id === reqId && handleNeedsKey(res)) return;
+        if (!res.ok) {
+          showToast(res.error || "Ошибка смены блокировки рекламы", "bad");
+          return;
+        }
+        changed = true;
+        const cached = getActiveCachedData();
+        const snOff = blockAds && cached && cached.sniffing && cached.sniffing.enabled === false;
+        const msg = blockAds
+          ? `Блокировка рекламы на VPS включена${snOff ? " (включите Sniffing для работы правила)" : ""}`
+          : "Блокировка рекламы на VPS отключена";
+        showToast(msg, snOff ? "warn" : "ok");
+      });
+      if (changed) await refreshState();
+      return changed;
+    }
+
     async function createBackup(btn) {
       const srv = getActiveServer();
       if (!srv) return;
@@ -2717,6 +2762,7 @@
       await runServerMutation(btn, "Применяю на VPS...", "/api/servers/switch-donor", {
         domain,
         force: $("chkForceSwitch").checked,
+        from_vps: Boolean($("chkScanFromVps") && $("chkScanFromVps").checked),
       }, {
         errMsg: "Не удалось сменить SNI",
         onSuccess: (res) => {
@@ -2842,6 +2888,8 @@
     });
     $("btnBlockRu").addEventListener("click", (e) => setRuPolicy(true, e.currentTarget));
     $("btnAllowRu").addEventListener("click", (e) => setRuPolicy(false, e.currentTarget));
+    $("btnBlockAds").addEventListener("click", (e) => setAdsPolicy(true, e.currentTarget));
+    $("btnAllowAds").addEventListener("click", (e) => setAdsPolicy(false, e.currentTarget));
 
     function bindAutoTimer(chkId, timerKey, busyKey, tabId, actionFn, runNow = false) {
       $(chkId).addEventListener("change", (e) => {

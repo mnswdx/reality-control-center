@@ -583,6 +583,7 @@ def _make_handler(app: ControlCenterApp):
                 "/api/servers/backups": _srv(lambda s, _d: self._send_json({"ok": True, "backups": app.build_backups_payload(s)})),
                 "/api/servers/restore": _srv(self._handle_restore_backup),
                 "/api/servers/ru-policy": _srv(self._handle_ru_policy),
+                "/api/servers/ads-policy": _srv(self._handle_ads_policy),
                 "/api/servers/switch-donor": _srv(self._handle_switch_donor),
                 "/api/servers/backup": _srv(self._handle_backup),
                 "/api/scan": lambda: self._handle_scan(data),
@@ -655,6 +656,7 @@ def _make_handler(app: ControlCenterApp):
                     panel_password=_opt_str("panel_password", old.panel_password if old else ""),
                     active_donor=_str_or("active_donor", old.active_donor if old else DEFAULT_ACTIVE_DONOR),
                     ru_policy=_str_or("ru_policy", old.ru_policy if old else "unknown"),
+                    ads_policy=_str_or("ads_policy", old.ads_policy if old else "unknown"),
                 )
             except ValueError as e:
                 self._send_json({"ok": False, "error": str(e)}, HTTPStatus.BAD_REQUEST)
@@ -755,15 +757,24 @@ def _make_handler(app: ControlCenterApp):
 
             if action == "status":
                 state, owner_ip = tm._inspect_port_owner()
-                active = state != "free"
+                active = state in ("self", "other")
+                if state == "foreign":
+                    status_msg = "Порт занят сторонним процессом."
+                elif state == "unknown":
+                    status_msg = "Порт занят, но определить процесс-владелец не удалось."
+                elif active:
+                    status_msg = "Туннель активен."
+                else:
+                    status_msg = "Туннель остановлен."
                 self._send_json({
                     "ok": True,
                     "active": active,
                     "owner_ip": owner_ip,
                     "busy_foreign": state == "foreign",
+                    "owner_unknown": state == "unknown",
                     "local_port": tm.local_port,
                     "panel_url": panel_url,
-                    "message": "Порт занят сторонним процессом." if state == "foreign" else ("Туннель активен." if active else "Туннель остановлен."),
+                    "message": status_msg,
                 })
                 return
 
@@ -1006,13 +1017,24 @@ def _make_handler(app: ControlCenterApp):
                             app.server_cache[srv.id]["domain_strategy"] = res["domain_strategy"]
             self._send_json(res)
 
+        def _handle_ads_policy(self, srv: ServerProfile, data: Dict[str, Any]) -> None:
+            block_ads = _parse_strict_bool(data.get("block_ads"), default=True, field_name="block_ads")
+            res = vps_ops.set_ads_policy_on_server(srv, block_ads)
+            if res.get("ok"):
+                with app.lock:
+                    if srv.id in app.server_cache:
+                        app.server_cache[srv.id]["ads_policy"] = res["ads_policy"]
+            self._send_json(res)
+
         def _handle_switch_donor(self, srv: ServerProfile, data: Dict[str, Any]) -> None:
             new_donor = str(data.get("domain") or "").strip()
             if not new_donor:
                 self._send_json({"ok": False, "error": "Укажите корректный домен SNI."}, HTTPStatus.BAD_REQUEST)
                 return
             force = _parse_strict_bool(data.get("force"), default=False, field_name="force")
-            res = vps_ops.switch_donor_for_server(srv, new_donor, force=force)
+            raw_from_vps = data.get("check_from_vps") if "check_from_vps" in data else data.get("from_vps")
+            check_from_vps = _parse_strict_bool(raw_from_vps, default=False, field_name="from_vps")
+            res = vps_ops.switch_donor_for_server(srv, new_donor, force=force, check_from_vps=check_from_vps)
             if res.get("ok"):
                 app.refresh_cached_vless(srv, sni=res["sni"])
             self._send_json(res)
@@ -1029,14 +1051,19 @@ def _make_handler(app: ControlCenterApp):
 
         def _handle_scan(self, data: Dict[str, Any]) -> None:
             raw_input = data.get("domains") if "domains" in data else data.get("domain")
-            custom_raw = ("" if raw_input is None else str(raw_input)).strip()
+            raw_tokens: List[str] = []
+            if isinstance(raw_input, list):
+                for item in raw_input:
+                    if item is not None:
+                        raw_tokens.extend(re.split(r"[\s,;]+", str(item)))
+            elif raw_input is not None:
+                raw_tokens = re.split(r"[\s,;]+", str(raw_input))
+            raw_tokens = [tok.strip() for tok in raw_tokens if tok.strip()]
+
             invalid_domains: List[str] = []
-            if custom_raw:
+            if raw_tokens:
                 domains: List[str] = []
-                for token in re.split(r"[\s,;]+", custom_raw):
-                    clean_tok = token.strip()
-                    if not clean_tok:
-                        continue
+                for clean_tok in raw_tokens:
                     try:
                         domains.append(validate_active_donor(clean_tok, default=""))
                     except ValueError:

@@ -56,7 +56,7 @@ class TestStaticAndVersions(unittest.TestCase):
             ast.parse(pf.read_text(encoding="utf-8"), filename=str(pf))
 
     def test_version_consistency(self) -> None:
-        self.assertEqual(control_center.__version__, "1.5.9-beta")
+        self.assertEqual(control_center.__version__, "1.5.9")
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
         self.assertIn(f"v{control_center.__version__}", readme)
         html_raw = (ROOT / "control_center" / "static" / "index.html").read_text(encoding="utf-8")
@@ -269,7 +269,9 @@ class TestTunnelSwitcherAndVpsOps(unittest.TestCase):
         self.assertEqual(m_ssh.call_args.kwargs.get("encoding"), "utf-8")
         self.assertIn("BatchMode=yes", ssh_cmd)
         self.assertIn("--", ssh_cmd)
-        sent_script = ssh_cmd[-1]
+        self.assertLess(sum(len(a) for a in ssh_cmd), 1000)
+        sent_input = m_ssh.call_args.kwargs.get("input", "")
+        sent_script = base64.b64decode(sent_input.encode("ascii")).decode("utf-8")
         self.assertIn("systemctl", sent_script)
         self.assertIn("xray-*", sent_script)
         self.assertIn("realitySettings", sent_script)
@@ -813,7 +815,7 @@ finally:
 
             # C) Смена донора (switcher.py) на реальной БД + обработка битого JSON без traceback
             def _fake_ssh_subprocess(cmd, **kw):
-                script_body = cmd[-1].split("<< 'EOF'\n", 1)[1].rsplit("\nEOF", 1)[0]
+                script_body = base64.b64decode(kw["input"].encode("ascii")).decode("utf-8")
                 res, _, _ = self._exec_remote_on_local_db(script_body, db_path, td_path, ["www.tudelft.nl"])
                 return subprocess.CompletedProcess(cmd, res.returncode, stdout=res.stdout, stderr=res.stderr)
 
@@ -829,7 +831,7 @@ finally:
                 self._create_sample_xui_db(bad_db, wal=True, broken_settings=True)
 
                 def _fake_ssh_bad(cmd, **kw):
-                    script_body = cmd[-1].split("<< 'EOF'\n", 1)[1].rsplit("\nEOF", 1)[0]
+                    script_body = base64.b64decode(kw["input"].encode("ascii")).decode("utf-8")
                     res, _, calls = self._exec_remote_on_local_db(script_body, bad_db, td_path, ["www.uva.nl"], xui_initially_active=False)
                     self.assertNotIn(["systemctl", "stop"], calls)
                     return subprocess.CompletedProcess(cmd, res.returncode, stdout=res.stdout, stderr=res.stderr)
@@ -1448,7 +1450,7 @@ finally:
                 conn.close()
 
             def _fake_sw_v3(cmd, **kw):
-                script_body = cmd[-1].split("<< 'EOF'\n", 1)[1].rsplit("\nEOF", 1)[0]
+                script_body = base64.b64decode(kw["input"].encode("ascii")).decode("utf-8")
                 res, _, _ = self._exec_remote_on_local_db(script_body, db_path, td_path, ["www.tudelft.nl"])
                 return subprocess.CompletedProcess(cmd, res.returncode, stdout=res.stdout, stderr=res.stderr)
 
@@ -2149,6 +2151,249 @@ finally:
                 finally:
                     if app_sc.httpd:
                         app_sc.httpd.server_close()
+
+    def test_v159_audit_fixes_regressions(self) -> None:
+        """Регрессионные проверки исправлений аудита v1.5.9."""
+        import ast
+        from control_center import xui_remote as xr_mod
+
+        # 1. Отсутствие PEP 701 (бэкслэш / вложенные одинаковые кавычки в f-строках) для Python < 3.12
+        def _assert_no_pep701(src: str, label: str) -> None:
+            tree = ast.parse(src, filename=label)
+            for node in ast.walk(tree):
+                if isinstance(node, ast.JoinedStr):
+                    seg = ast.get_source_segment(src, node) or ""
+                    i = 0
+                    while i < len(seg) and seg[i] in "fFrRuUbB":
+                        i += 1
+                    quote = seg[i:i + 3] if seg[i:i + 3] in ('"""', "'''") else seg[i:i + 1]
+                    for val in node.values:
+                        if isinstance(val, ast.FormattedValue):
+                            vseg = ast.get_source_segment(src, val) or ""
+                            self.assertNotIn("\\", vseg, f"Backslash in f-string at {label}:{node.lineno}: {seg}")
+                            if len(quote) == 1:
+                                self.assertNotIn(quote, vseg, f"Reused quote in f-string at {label}:{node.lineno}: {seg}")
+
+        for py_file in (ROOT / "control_center").glob("*.py"):
+            _assert_no_pep701(py_file.read_text(encoding="utf-8"), py_file.name)
+        _assert_no_pep701(xr_mod.build_xui_mutation_script("emit({'ok': True})", need_inbound=True), "REMOTE_XUI")
+
+        # 2. IDNA в validate_active_donor, запрет scoped IPv6 '%', str(id) в ServerProfile, save_active_donor
+        self.assertEqual(cfg_mod.validate_active_donor("яндекс.рф"), "xn--d1acpjx3f.xn--p1ai")
+        self.assertTrue(sc_mod.is_ru_zone_domain(cfg_mod.validate_active_donor("яндекс.рф")))
+        self.assertEqual(cfg_mod.validate_active_donor("münchen.de"), "xn--mnchen-3ya.de")
+        with self.assertRaises(ValueError):
+            cfg_mod.validate_active_donor("а" * 70 + ".рф")
+        with self.assertRaises(ValueError):
+            cfg_mod.validate_vps_host("fe80::1%eth0")
+
+        sp_int = cfg_mod.ServerProfile.from_dict({"id": 101, "name": "IntId", "vps_ip": "203.0.113.10"})
+        self.assertIsInstance(sp_int.id, str)
+        self.assertEqual(sp_int.id, "101")
+
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            cfg_path = td_path / "config.local.json"
+            with mock.patch("control_center.config.get_local_config_path", return_value=str(cfg_path)):
+                s1 = cfg_mod.ServerProfile(id="s1", name="S1", vps_ip="203.0.113.10", active_donor="www.uva.nl")
+                s2 = cfg_mod.ServerProfile(id="s2", name="S2", vps_ip="203.0.113.10", active_donor="csc.fi")
+                cfg_mod.save_servers([s1, s2], active_id="s1")
+                rcfg = cfg_mod.RadarConfig()
+                self.assertTrue(rcfg.save_active_donor("www.tudelft.nl"))
+                loaded, _ = cfg_mod.load_servers()
+                by_id = {s.id: s for s in loaded}
+                self.assertEqual(by_id["s1"].active_donor, "www.tudelft.nl")
+                self.assertEqual(by_id["s2"].active_donor, "csc.fi")
+
+            # 3. _verify_sqlite_xui_file с '#' и '%20' в пути
+            for sub in ("dir#hash", "dir%20pct"):
+                sub_dir = td_path / sub
+                sub_dir.mkdir()
+                dbf = sub_dir / "x-ui.db"
+                c = sqlite3.connect(str(dbf))
+                c.execute("CREATE TABLE inbounds (id INT)")
+                c.commit()
+                c.close()
+                ok_v, err_v = vps_ops._verify_sqlite_xui_file(dbf)
+                self.assertTrue(ok_v, (sub, err_v))
+            self.assertFalse((td_path / "dir").exists())
+
+            # 4. switcher: realitySettings: null -> ok=False без TypeError; add_client отклоняет дубль из другого inbound
+            db_path = td_path / "x-ui.db"
+            self._create_sample_xui_db(db_path, wal=False)
+            c = sqlite3.connect(str(db_path))
+            c.execute("UPDATE inbounds SET settings=? WHERE id=1", (json.dumps({"clients": [{"id": "u-other", "email": "bob_other"}]}),))
+            c.commit()
+            c.close()
+            srv = cfg_mod.ServerProfile(id="s-sql", name="SQL", vps_ip="203.0.113.10")
+
+            def _run_local(profile, py_code, args=None, timeout=25):
+                _, payload, _ = self._exec_remote_on_local_db(py_code, db_path, td_path, args or [])
+                return payload
+
+            with mock.patch("control_center.vps_ops._run_vps_json", side_effect=_run_local):
+                dup_other = vps_ops.add_client_on_server(srv, "bob_other")
+            self.assertFalse(dup_other["ok"])
+
+            c = sqlite3.connect(str(db_path))
+            c.execute("UPDATE inbounds SET stream_settings=? WHERE id=2", (json.dumps({"realitySettings": None}),))
+            c.commit()
+            c.close()
+
+            def _fake_sw_null(cmd, **kw):
+                body = base64.b64decode(kw["input"].encode("ascii")).decode("utf-8")
+                res, _, calls = self._exec_remote_on_local_db(body, db_path, td_path, ["www.tudelft.nl"])
+                self.assertNotIn(["systemctl", "stop"], calls)
+                return subprocess.CompletedProcess(cmd, res.returncode, stdout=res.stdout, stderr=res.stderr)
+
+            with mock.patch("control_center.switcher.subprocess.run", side_effect=_fake_sw_null):
+                ok_null, err_null, _ = sw_mod.apply_donor_on_server(cfg_mod.RadarConfig(load_local=False, vps_ip="203.0.113.10"), "www.tudelft.nl")
+            self.assertFalse(ok_null)
+            self.assertIn("realitySettings", err_null)
+
+            # 5. restore_server_db при неудачном systemctl stop не удаляет -wal/-shm и не трогает БД
+            bkp_root = td_path / "backups"
+            ok_dir = bkp_root / "203_0_113_10_20261218"
+            ok_dir.mkdir(parents=True)
+            (ok_dir / "x-ui.db").write_bytes(db_path.read_bytes())
+            tgt_db = td_path / "live_xui.db"
+            tgt_db.write_bytes(db_path.read_bytes())
+            wal_f = Path(str(tgt_db) + "-wal")
+            shm_f = Path(str(tgt_db) + "-shm")
+            wal_f.write_bytes(b"live-wal")
+            shm_f.write_bytes(b"live-shm")
+            up_tmp = td_path / "up.db"
+
+            def _fake_scp_failstop(cmd, **kw):
+                up_tmp.write_bytes(Path(cmd[-2]).read_bytes())
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+            def _fake_json_failstop(profile, py_code, args=None, timeout=35):
+                patched = py_code.replace(
+                    'ok_stop, stop_err = stop_xui_and_verify()',
+                    'ok_stop, stop_err = False, "permission denied"',
+                )
+                _, payload, _ = self._exec_remote_on_local_db(patched, tgt_db, td_path, [str(up_tmp)])
+                return payload
+
+            with mock.patch("control_center.vps_ops.subprocess.run", side_effect=_fake_scp_failstop), \
+                 mock.patch("control_center.vps_ops._run_vps_json", side_effect=_fake_json_failstop):
+                res_fs = vps_ops.restore_server_db(srv, ok_dir.name, bkp_root)
+            self.assertFalse(res_fs["ok"])
+            self.assertTrue(wal_f.exists() and shm_f.exists())
+
+            # 6. switch_donor_for_server(check_from_vps=True) использует scan_domains_from_vps
+            bad_vps_scan = {"ok": True, "results": [{"domain": "www.tudelft.nl", "is_accessible": True, "supports_tls13": True, "supports_h2": True, "http_checked": True, "http_status": 403, "score": 50}]}
+            with mock.patch("control_center.vps_ops.scan_domains_from_vps", return_value=bad_vps_scan) as m_vs:
+                res_sv = vps_ops.switch_donor_for_server(srv, "www.tudelft.nl", force=False, check_from_vps=True)
+            self.assertFalse(res_sv["ok"])
+            self.assertIn("403", res_sv["error"])
+            m_vs.assert_called_once()
+
+            # 7. TunnelManager: 127.0.0.1 bind, ExitOnForwardFailure=yes, _port_match_regex с bind-адресом
+            tm = tun_mod.TunnelManager(vps_ip="203.0.113.10", panel_port=5541)
+            self.assertIsNotNone(tm._port_match_regex().search("ssh -N -L 127.0.0.1:5541:127.0.0.1:5541 root@203.0.113.10"))
+            self.assertIsNotNone(tm._port_match_regex().search("ssh -N -L localhost:5541:127.0.0.1:5541 root@203.0.113.10"))
+
+            class _FakeAliveProc:
+                stderr = None
+                def poll(self): return None
+
+            with mock.patch.object(tm, "_inspect_port_owner", return_value=("free", None)), \
+                 mock.patch.object(tm, "is_tunnel_active", return_value=True), \
+                 mock.patch("control_center.tunnel.subprocess.Popen", return_value=_FakeAliveProc()) as m_tp, \
+                 mock.patch("control_center.tunnel.time.sleep"):
+                ok_t, _ = tm.start_tunnel(open_browser=False)
+            self.assertTrue(ok_t)
+            t_cmd = m_tp.call_args[0][0]
+            self.assertIn("127.0.0.1:5541:127.0.0.1:5541", t_cmd)
+            self.assertIn("ExitOnForwardFailure=yes", t_cmd)
+
+            # 8. HTTP: /api/scan с JSON-массивом (включая кириллический IDN) и /api/servers/tunnel status=unknown -> active=False
+            with mock.patch("control_center.config.get_local_config_path", return_value=str(cfg_path)):
+                cfg_mod.upsert_server(srv)
+                app_t = web_srv.create_server(ROOT, port=_ephemeral_free_port())
+                th_t = threading.Thread(target=app_t.httpd.serve_forever, daemon=True)
+                th_t.start()
+                try:
+                    direct_open = urllib.request.build_opener(urllib.request.ProxyHandler({})).open
+                    with mock.patch("control_center.web_server.RealityScanner.scan_domain_list", return_value=[]) as m_sl:
+                        req_arr = urllib.request.Request(
+                            f"http://127.0.0.1:{app_t.port}/api/scan",
+                            data=json.dumps({"domains": ["www.uva.nl", "яндекс.рф"]}).encode("utf-8"),
+                            headers={"X-Radar-Token": app_t.token, "Content-Type": "application/json"},
+                            method="POST",
+                        )
+                        with direct_open(req_arr, timeout=3) as resp_arr:
+                            js_arr = json.loads(resp_arr.read().decode("utf-8"))
+                    self.assertTrue(js_arr["ok"])
+                    self.assertEqual(m_sl.call_args[0][0], ["www.uva.nl", "xn--d1acpjx3f.xn--p1ai"])
+
+                    with mock.patch.object(tun_mod.TunnelManager, "_inspect_port_owner", return_value=("unknown", None)):
+                        req_st = urllib.request.Request(
+                            f"http://127.0.0.1:{app_t.port}/api/servers/tunnel",
+                            data=json.dumps({"id": srv.id, "action": "status"}).encode("utf-8"),
+                            headers={"X-Radar-Token": app_t.token, "Content-Type": "application/json"},
+                            method="POST",
+                        )
+                        with direct_open(req_st, timeout=3) as resp_st:
+                            js_st = json.loads(resp_st.read().decode("utf-8"))
+                    self.assertFalse(js_st["active"])
+                    self.assertTrue(js_st["owner_unknown"])
+                    self.assertFalse(js_st["busy_foreign"])
+
+                    # 9. Блокировка рекламы (ads_policy): добавление/импорт/удаление без затрагивания ru_policy и смешанных правил
+                    ads_db = td_path / "ads_xui.db"
+                    self._create_sample_xui_db(ads_db, wal=False)
+
+                    def _run_ads_local(profile, py_code, args=None, timeout=25):
+                        _, payload, _ = self._exec_remote_on_local_db(py_code, ads_db, td_path, args or [])
+                        return payload
+
+                    with mock.patch("control_center.vps_ops._run_vps_json", side_effect=_run_ads_local):
+                        ru_on = vps_ops.set_ru_policy_on_server(srv, True)
+                        self.assertTrue(ru_on["ok"])
+                        req_ads = urllib.request.Request(
+                            f"http://127.0.0.1:{app_t.port}/api/servers/ads-policy",
+                            data=json.dumps({"id": srv.id, "block_ads": True}).encode("utf-8"),
+                            headers={"X-Radar-Token": app_t.token, "Content-Type": "application/json"},
+                            method="POST",
+                        )
+                        with direct_open(req_ads, timeout=3) as resp_ads:
+                            js_ads = json.loads(resp_ads.read().decode("utf-8"))
+                        self.assertTrue(js_ads["ok"])
+                        self.assertEqual(js_ads["ads_policy"], "block")
+
+                        imp_ads = vps_ops.import_server_state(srv)
+                        self.assertEqual(imp_ads["data"]["ru_policy"], "block")
+                        self.assertEqual(imp_ads["data"]["ads_policy"], "block")
+
+                        # Добавляем смешанное правило — отключение ads_policy не должно его удалить
+                        ca = sqlite3.connect(str(ads_db))
+                        tpl_now = json.loads(ca.execute("SELECT value FROM settings WHERE key='xrayTemplateConfig'").fetchone()[0])
+                        tags = [r.get("ruleTag") for r in tpl_now["routing"]["rules"] if r.get("ruleTag")]
+                        self.assertEqual(len(tags), len(set(tags)))
+                        self.assertIn("block ads", tags)
+                        tpl_now["routing"]["rules"].append({"type": "field", "domain": ["geosite:category-ads-all", "custom.example"], "outboundTag": "blocked", "ruleTag": "custom-mixed"})
+                        ca.execute("UPDATE settings SET value=? WHERE key='xrayTemplateConfig'", (json.dumps(tpl_now),))
+                        ca.commit()
+                        ca.close()
+
+                        ads_off = vps_ops.set_ads_policy_on_server(srv, False)
+                        self.assertTrue(ads_off["ok"])
+                        self.assertEqual(ads_off["ads_policy"], "allow")
+
+                        ca = sqlite3.connect(str(ads_db))
+                        tpl_after = json.loads(ca.execute("SELECT value FROM settings WHERE key='xrayTemplateConfig'").fetchone()[0])
+                        ca.close()
+                        tags_after = [r.get("ruleTag") for r in tpl_after["routing"]["rules"] if r.get("ruleTag")]
+                        self.assertNotIn("block ads", tags_after)
+                        self.assertIn("block russia", tags_after)
+                        self.assertIn("custom-mixed", tags_after)
+                finally:
+                    app_t.httpd.shutdown()
+                    th_t.join(timeout=3)
+                    app_t.httpd.server_close()
 
 
 if __name__ == "__main__":

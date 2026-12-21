@@ -151,7 +151,7 @@ def validate_vps_host(raw_host: Any) -> str:
         host = host[1:-1].strip()
     if not host or len(host) > 253:
         raise ValueError("Укажите корректный IP-адрес или домен VPS.")
-    if any(ch.isspace() or ch in "&|;`$><\"'\\!{}()*?[]\r\n\x00" for ch in host):
+    if any(ch.isspace() or ch in "&|;`$><\"'\\!{}()*?[]%\r\n\x00" for ch in host):
         raise ValueError("Адрес VPS содержит недопустимые символы.")
     try:
         ip_obj = ipaddress.ip_address(host)
@@ -225,6 +225,13 @@ def validate_active_donor(raw_donor: Any, default: str = DEFAULT_ACTIVE_DONOR) -
         raise ValueError("Домен SNI содержит недопустимые символы.")
 
     donor = donor.lower()
+    if any(ord(ch) >= 128 for ch in donor):
+        if donor.endswith(".") or ".." in donor:
+            raise ValueError("Некорректный формат домена SNI.")
+        try:
+            donor = donor.encode("idna").decode("ascii").lower()
+        except UnicodeError as exc:
+            raise ValueError("Некорректный формат домена SNI.") from exc
     if len(donor) > 253 or ".." in donor or donor.endswith("."):
         raise ValueError("Некорректный формат домена SNI.")
     labels = donor.split(".")
@@ -251,8 +258,12 @@ class ServerProfile:
     panel_password: str = ""
     active_donor: str = DEFAULT_ACTIVE_DONOR
     ru_policy: str = "unknown"
+    ads_policy: str = "unknown"
 
     def __post_init__(self) -> None:
+        self.id = str(self.id if self.id is not None else "").strip()
+        if not self.id:
+            raise ValueError("Идентификатор сервера не может быть пустым.")
         self.vps_ip = validate_vps_host(self.vps_ip)
         self.vps_port = validate_port(self.vps_port, DEFAULT_VPS_PORT, "vps_port")
         self.ssh_port = validate_port(self.ssh_port, DEFAULT_SSH_PORT, "ssh_port")
@@ -567,13 +578,19 @@ class RadarConfig:
             if "panel_path" in data:
                 self.panel_path = normalize_panel_path(data["panel_path"])
 
-        if "default_region" in data:
+        if isinstance(data.get("default_region"), str) and data["default_region"].strip():
             self.default_region = data["default_region"]
             self.candidates = get_candidates_by_region(self.default_region)
 
-        self.vps_ip = os.getenv("RADAR_VPS_IP", self.vps_ip)
-        self.panel_path = os.getenv("RADAR_PANEL_PATH", self.panel_path)
-        self.active_donor = os.getenv("RADAR_DONOR", self.active_donor)
+        env_ip = os.getenv("RADAR_VPS_IP")
+        if env_ip is not None and env_ip.strip():
+            self.vps_ip = validate_vps_host(env_ip)
+        env_path = os.getenv("RADAR_PANEL_PATH")
+        if env_path is not None and env_path.strip():
+            self.panel_path = normalize_panel_path(env_path)
+        env_donor = os.getenv("RADAR_DONOR")
+        if env_donor is not None and env_donor.strip():
+            self.active_donor = validate_active_donor(env_donor)
 
     def save_active_donor(self, new_donor: str) -> bool:
         """Сохраняет нового активного донора в config.local.json и обновляет состояние в памяти."""
@@ -581,9 +598,17 @@ class RadarConfig:
             self.active_donor = validate_active_donor(new_donor)
             servers, active_id = load_servers()
             if servers:
+                matched_active = False
                 for s in servers:
-                    if s.id == active_id or s.vps_ip == self.vps_ip:
+                    if s.id == active_id:
                         s.active_donor = self.active_donor
+                        matched_active = True
+                        break
+                if not matched_active:
+                    for s in servers:
+                        if s.vps_ip == self.vps_ip:
+                            s.active_donor = self.active_donor
+                            break
                 return save_servers(servers, active_id)
 
             data = _read_raw_local_config()

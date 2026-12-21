@@ -468,6 +468,7 @@ out = {
     "panel_username": None,
     "panel_password_hashed": False,
     "ru_policy": "unknown",
+    "ads_policy": "unknown",
     "domain_strategy": "AsIs",
     "sniffing": {"enabled": False, "destOverride": []},
     "inbound": None,
@@ -593,7 +594,9 @@ if os.path.exists(db_path):
             try:
                 routing_obj = json.loads(xtpl).get("routing") or {}
                 out["domain_strategy"] = routing_obj.get("domainStrategy") or "AsIs"
-                out["ru_policy"] = "block" if any(is_ru_routing_rule(r) for r in (routing_obj.get("rules") or [])) else "allow"
+                routing_rules = routing_obj.get("rules") or []
+                out["ru_policy"] = "block" if any(is_ru_routing_rule(r) for r in routing_rules) else "allow"
+                out["ads_policy"] = "block" if any(is_ads_routing_rule(r) for r in routing_rules) else "allow"
             except Exception:
                 pass
 
@@ -803,6 +806,12 @@ print(json.dumps(out, ensure_ascii=False))
             profile.ru_policy = cand_ru
             patch["ru_policy"] = cand_ru
 
+    if data.get("ads_policy") in ("block", "allow", "unknown"):
+        cand_ads = str(data["ads_policy"])
+        if cand_ads != profile.ads_policy:
+            profile.ads_policy = cand_ads
+            patch["ads_policy"] = cand_ads
+
     if not profile.ssh_key:
         eff_key = _resolve_effective_ssh_key(profile)
         if eff_key:
@@ -830,7 +839,16 @@ def add_client_on_server(profile: ServerProfile, raw_name: str) -> Dict[str, Any
 client_name = sys.argv[1]
 clients = settings.setdefault("clients", [])
 exists_in_v3 = table_exists(cur, "clients") and bool(cur.execute("SELECT 1 FROM clients WHERE email = ? LIMIT 1", (client_name,)).fetchone())
-if exists_in_v3 or any(isinstance(c, dict) and c.get("email") == client_name for c in clients):
+exists_in_other_inbound = False
+for other_raw, in cur.execute("SELECT settings FROM inbounds WHERE id != ?", (inbound_id,)).fetchall():
+    try:
+        other_obj = json.loads(other_raw) if other_raw else {}
+    except Exception:
+        other_obj = {}
+    if isinstance(other_obj, dict) and any(isinstance(c, dict) and c.get("email") == client_name for c in (other_obj.get("clients") or [])):
+        exists_in_other_inbound = True
+        break
+if exists_in_v3 or exists_in_other_inbound or any(isinstance(c, dict) and c.get("email") == client_name for c in clients):
     emit({"ok": False, "error": f"Клиент '{client_name}' уже существует"})
 else:
     new_uuid = str(uuid.uuid4())
@@ -922,8 +940,10 @@ else:
     removed_emails = {str(c.get("email") or "") for c in clients if match_client(c, target_id) and c.get("email")}
     if target_c.get("email"):
         removed_emails.add(str(target_c["email"]))
-    if in_settings:
-        settings["clients"] = [c for c in clients if not match_client(c, target_id)]
+    match_keys = removed_emails | {target_id}
+    new_clients = [c for c in clients if not any(match_client(c, mk) for mk in match_keys)]
+    if len(new_clients) != len(clients):
+        settings["clients"] = new_clients
         save_settings()
     else:
         stop_xui_for_write()
@@ -1206,6 +1226,54 @@ emit({"ok": True, "ru_policy": "block" if block_ru else "allow", "domain_strateg
     return parsed
 
 
+def set_ads_policy_on_server(profile: ServerProfile, block_ads: bool) -> Dict[str, Any]:
+    """Включает или отключает серверную блокировку рекламы (geosite:category-ads-all -> blocked) в Xray."""
+    mutation = r"""
+block_ads = sys.argv[1] == "1"
+DEFAULT_TPL = {
+    "api": {"services": ["HandlerService", "LoggerService", "StatsService", "RoutingService"], "tag": "api"},
+    "inbounds": [{"listen": "127.0.0.1", "port": 62789, "protocol": "tunnel", "settings": {"rewriteAddress": "127.0.0.1"}, "tag": "api"}],
+    "log": {"access": "none", "dnsLog": False, "error": "", "loglevel": "warning", "maskAddress": ""},
+    "outbounds": [{"protocol": "freedom", "settings": {}, "tag": "direct"}, {"protocol": "blackhole", "settings": {}, "tag": "blocked"}],
+    "policy": {"levels": {"0": {"statsUserDownlink": True, "statsUserUplink": True}}, "system": {"statsInboundDownlink": True, "statsInboundUplink": True, "statsOutboundDownlink": False, "statsOutboundUplink": False}},
+    "routing": {"domainStrategy": "IPIfNonMatch", "rules": [{"inboundTag": ["api"], "outboundTag": "api", "type": "field"}, {"ip": ["geoip:private"], "outboundTag": "blocked", "type": "field"}, {"outboundTag": "blocked", "protocol": ["bittorrent"], "type": "field"}]},
+    "stats": {},
+}
+row = cur.execute("SELECT id, value FROM settings WHERE key='xrayTemplateConfig' ORDER BY id ASC LIMIT 1").fetchone()
+tpl = safe_json_loads(row[1], "xrayTemplateConfig") if (row and row[1] and row[1].strip()) else dict(DEFAULT_TPL)
+routing = tpl.setdefault("routing", {})
+rules = [r for r in (routing.get("rules") or []) if not is_ads_routing_rule(r)]
+if block_ads:
+    ads_rule = {
+        "type": "field",
+        "domain": ["geosite:category-ads-all"],
+        "outboundTag": "blocked",
+        "ruleTag": "block ads",
+    }
+    idx = 0
+    for i, r in enumerate(rules):
+        if isinstance(r, dict) and ("api" in (r.get("inboundTag") or []) or is_ru_routing_rule(r)):
+            idx = i + 1
+    rules.insert(idx, ads_rule)
+
+routing["rules"] = rules
+val_json = json.dumps(tpl, ensure_ascii=False, indent=2)
+stop_xui_for_write()
+if row:
+    cur.execute("UPDATE settings SET value=? WHERE id=?", (val_json, row[0]))
+else:
+    cur.execute("INSERT INTO settings (key, value) VALUES ('xrayTemplateConfig', ?)", (val_json,))
+conn.commit()
+emit({"ok": True, "ads_policy": "block" if block_ads else "allow"})
+"""
+    py_code = build_xui_mutation_script(mutation, need_inbound=False)
+    parsed = _run_vps_json(profile, py_code, args=["1" if block_ads else "0"], timeout=25)
+    if parsed.get("ok"):
+        profile.ads_policy = parsed["ads_policy"]
+        update_existing_server_fields(profile.id, expected_ip=profile.vps_ip, ads_policy=parsed["ads_policy"])
+    return parsed
+
+
 def restart_xui_on_server(profile: ServerProfile) -> Dict[str, Any]:
     """Перезапускает службу x-ui на VPS и проверяет активность и x-ui, и xray."""
     py_code = REMOTE_XUI_COMMON_PY + r"""
@@ -1266,7 +1334,12 @@ else:
     return _run_vps_json(profile, py_code, args=[str(line_count)], timeout=20)
 
 
-def switch_donor_for_server(profile: ServerProfile, new_donor: str, force: bool = False) -> Dict[str, Any]:
+def switch_donor_for_server(
+    profile: ServerProfile,
+    new_donor: str,
+    force: bool = False,
+    check_from_vps: bool = False,
+) -> Dict[str, Any]:
     """Переключает SNI-донора на выбранном сервере с полной pre-flight проверкой."""
     try:
         clean_donor = validate_active_donor(new_donor, default="")
@@ -1285,7 +1358,20 @@ def switch_donor_for_server(profile: ServerProfile, new_donor: str, force: bool 
                     "Выберите зарубежный домен или используйте принудительный режим."
                 ),
             }
-        scan_res = RealityScanner(timeout=3.5).check_single_domain(clean_donor)
+        if check_from_vps:
+            vps_scan = scan_domains_from_vps(profile, [clean_donor], timeout=3.5)
+            if not vps_scan.get("ok") or not vps_scan.get("results"):
+                return {
+                    "ok": False,
+                    "needs_key": bool(vps_scan.get("needs_key", False)),
+                    "host_key_mismatch": bool(vps_scan.get("host_key_mismatch", False)),
+                    "error": vps_scan.get("error") or "Не удалось выполнить pre-flight проверку донора с VPS.",
+                }
+            valid_fields = set(DonorScanResult.__dataclass_fields__.keys())
+            first_item = vps_scan["results"][0]
+            scan_res = DonorScanResult(**{k: v for k, v in first_item.items() if k in valid_fields})
+        else:
+            scan_res = RealityScanner(timeout=3.5).check_single_domain(clean_donor)
         ok_cand, err_cand = evaluate_donor_scan(scan_res, clean_donor)
         if not ok_cand:
             return {"ok": False, "error": err_cand}
@@ -1539,7 +1625,7 @@ def _verify_sqlite_xui_file(db_path: Path) -> Tuple[bool, str]:
     """Локально проверяет целостность SQLite-файла (PRAGMA integrity_check) и наличие таблицы inbounds."""
     conn = None
     try:
-        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        conn = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True)
         row = conn.execute("PRAGMA integrity_check").fetchone()
         if not row or str(row[0]).lower() != "ok":
             return False, f"Повреждённая SQLite БД ({row[0] if row else 'no result'})"
@@ -1637,19 +1723,41 @@ finally:
             pass
 
 out_payload = None
+_xui_stopped = False
 try:
-    subprocess.run(["systemctl", "stop", "x-ui"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    if os.path.exists(dst):
-        shutil.copy2(dst, dst + ".pre-restore")
-        os.chmod(dst + ".pre-restore", 0o600)
-    for sidecar in (dst + "-wal", dst + "-shm"):
-        if os.path.exists(sidecar):
+    ok_stop, stop_err = stop_xui_and_verify()
+    if not ok_stop:
+        out_payload = {"ok": False, "error": f"Не удалось остановить службу x-ui перед откатом: {stop_err}"}
+    else:
+        _xui_stopped = True
+        if os.path.exists(dst):
+            pre_path = dst + ".pre-restore"
+            snap_ok = False
             try:
-                os.remove(sidecar)
-            except OSError:
-                pass
-    shutil.move(src, dst)
-    os.chmod(dst, 0o600)
+                if os.path.exists(pre_path):
+                    os.remove(pre_path)
+                s_conn = sqlite3.connect(dst, timeout=5.0)
+                d_conn = sqlite3.connect(pre_path)
+                try:
+                    s_conn.backup(d_conn)
+                    d_conn.commit()
+                    snap_ok = True
+                finally:
+                    d_conn.close()
+                    s_conn.close()
+            except Exception:
+                snap_ok = False
+            if not snap_ok:
+                shutil.copy2(dst, pre_path)
+            os.chmod(pre_path, 0o600)
+        for sidecar in (dst + "-wal", dst + "-shm"):
+            if os.path.exists(sidecar):
+                try:
+                    os.remove(sidecar)
+                except OSError:
+                    pass
+        shutil.move(src, dst)
+        os.chmod(dst, 0o600)
 except Exception as e:
     out_payload = {"ok": False, "error": f"Ошибка замены x-ui.db: {e}"}
 finally:
@@ -1658,14 +1766,15 @@ finally:
             os.remove(src)
         except OSError:
             pass
-    xui_act, xray_ok, err_txt = start_xui_and_verify()
-    if out_payload is None:
-        if not xui_act:
-            out_payload = {"ok": False, "xui_status": "inactive", "xray_active": xray_ok, "error": f"Служба x-ui не запустилась после отката: {err_txt}"}
-        elif not xray_ok:
-            out_payload = {"ok": False, "xui_status": "active", "xray_active": False, "error": "Служба x-ui запущена после отката, но процесс xray не стартовал."}
-        else:
-            out_payload = {"ok": True, "xui_status": "active", "xray_active": True, "message": "База x-ui.db проверена, восстановлена и панель перезапущена."}
+    if _xui_stopped:
+        xui_act, xray_ok, err_txt = start_xui_and_verify()
+        if out_payload is None:
+            if not xui_act:
+                out_payload = {"ok": False, "xui_status": "inactive", "xray_active": xray_ok, "error": f"Служба x-ui не запустилась после отката: {err_txt}"}
+            elif not xray_ok:
+                out_payload = {"ok": False, "xui_status": "active", "xray_active": False, "error": "Служба x-ui запущена после отката, но процесс xray не стартовал."}
+            else:
+                out_payload = {"ok": True, "xui_status": "active", "xray_active": True, "message": "База x-ui.db проверена, восстановлена и панель перезапущена."}
 print(json.dumps(out_payload, ensure_ascii=False))
 """
     return _run_vps_json(profile, py_code, args=[remote_tmp], timeout=35)

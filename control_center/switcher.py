@@ -3,6 +3,7 @@
 Безопасно останавливает x-ui, обновляет настройки Xray в /etc/x-ui/x-ui.db и возвращает JSON без коллизий '|'.
 """
 
+import base64
 import json
 import os
 import shlex
@@ -61,7 +62,7 @@ def apply_donor_on_server(config: RadarConfig, new_donor: str) -> Tuple[bool, st
     ssh_user = validate_ssh_user(config.ssh_user)
 
     mutation_body = r"""
-if "realitySettings" not in stream:
+if "realitySettings" not in stream or not isinstance(stream.get("realitySettings"), dict):
     emit({"ok": False, "error": "Поле realitySettings отсутствует в stream_settings"})
 else:
     new_sni = sys.argv[1]
@@ -96,9 +97,11 @@ else:
         "sni": new_sni,
     })
 """
-    py_script = build_xui_mutation_script(mutation_body, need_inbound=True)
+    py_script = build_xui_mutation_script(mutation_body, need_inbound=True).replace("\r\n", "\n")
     quoted_donor = shlex.quote(clean_donor)
-    remote_python_script = f"python3 - {quoted_donor} << 'EOF'\n{py_script}\nEOF"
+    loader = "import sys,base64;exec(base64.b64decode(sys.stdin.read()).decode('utf-8'),{'__name__':'__main__'})"
+    remote_python_script = f"python3 -c {shlex.quote(loader)} {quoted_donor}"
+    encoded_script = base64.b64encode(py_script.encode("utf-8")).decode("ascii")
 
     ssh_cmd = [
         "ssh",
@@ -112,7 +115,15 @@ else:
     ssh_cmd.extend(["--", f"{ssh_user}@{vps_ip}", remote_python_script])
 
     try:
-        res = subprocess.run(ssh_cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=45)
+        res = subprocess.run(
+            ssh_cmd,
+            input=encoded_script,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=45,
+        )
     except subprocess.TimeoutExpired:
         return False, "Таймаут подключения по SSH к серверу.", {}
     except Exception as e:
